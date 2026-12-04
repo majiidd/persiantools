@@ -1,5 +1,14 @@
 # Changelog
 
+## [6.3.0](https://github.com/majiidd/persiantools/compare/6.2.0...6.3.0) - 2026-12-04
+
+- Added official Python 3.15 support: new trove classifier, Black `py315` target, and 3.15 promoted from an experimental CI job to the full Linux/macOS/Windows test matrix.
+- Resolved Dependabot security alerts in development dependencies: `filelock` 4.3.2, `virtualenv` 21.15.14, and `pytest` 9.2.0 on Python 3.10+ (Python 3.9 stays on the last 8.x).
+- Limited `pre-commit` to Python 3.11+ in the dev dependency group (its patched `filelock` requires it); linting now needs Python 3.11 or newer, while tests still run on every supported version.
+- Updated pre-commit hooks: pyupgrade v3.22.0, isort 9.0.2, Black 26.10.1, flake8 7.5.0, mypy v2.4.1, and validate-pyproject v0.27 with a pinned schema store.
+- Raised development dependency minimums to the newest release each supported Python can install (`pytest`, `pytest-cov`, `coverage`, `pre-commit`) and refreshed `uv.lock`.
+- Raised the build requirement to `setuptools>=84.2.1` on Python 3.10+ (`>=82.0.1` on Python 3.9).
+
 ## [6.2.0](https://github.com/majiidd/persiantools/compare/6.1.0...6.2.0) - 2026-08-05
 
 - Adopted the astronomical calendar model (vernal equinox at the 52.5 E meridian) for ancient Jalali years 1-1177, reproducing the official leap-year table of the Iranian calendar authority; conversions on or after Gregorian 1568-03-21 are unchanged.
