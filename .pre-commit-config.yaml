@@ -3,7 +3,7 @@ exclude: ^uv\.lock$
 
 repos:
   - repo: https://github.com/asottile/pyupgrade
-    rev: v3.21.2
+    rev: v3.22.0
     hooks:
       - id: pyupgrade
         args: ["--py39-plus"]
@@ -29,20 +29,20 @@ repos:
       - id: check-docstring-first
 
   - repo: https://github.com/PyCQA/isort
-    # Pin to the latest stable release, not the 9.x pre-releases.
-    rev: 8.0.1
+    # Pin to the latest stable release, not the 10.x pre-releases.
+    rev: 9.0.2
     hooks:
       - id: isort
         args: ["--profile", "black"]
 
   - repo: https://github.com/psf/black-pre-commit-mirror
-    rev: 26.5.1
+    rev: 26.10.1
     hooks:
       - id: black
         types_or: [ python, pyi ]
 
   - repo: https://github.com/PyCQA/flake8
-    rev: 7.3.0
+    rev: 7.5.0
     hooks:
       - id: flake8
         additional_dependencies: [ flake8-bugbear, flake8-implicit-str-concat ]
@@ -63,7 +63,7 @@ repos:
       - id: python-check-mock-methods
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.3.0
+    rev: v2.4.1
     hooks:
       - id: mypy
 
