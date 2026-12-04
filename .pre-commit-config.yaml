@@ -68,7 +68,7 @@ repos:
       - id: mypy
 
   - repo: https://github.com/abravalheri/validate-pyproject
-    rev: v0.25
+    rev: v0.27
     hooks:
       - id: validate-pyproject
-        additional_dependencies: ["validate-pyproject-schema-store[all]"]
+        additional_dependencies: ["validate-pyproject-schema-store[all]==2026.12.2"]

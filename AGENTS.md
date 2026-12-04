@@ -24,8 +24,7 @@ source of truth: [pyproject.toml](pyproject.toml), [Makefile](Makefile),
   dates/datetimes and Persian text utilities.
 - Runtime dependencies must stay at zero except for the current Windows-only
   `tzdata` dependency.
-- Supported runtimes are CPython 3.9 through 3.14 and PyPy. CI also runs an
-  experimental CPython 3.15 job on Linux.
+- Supported runtimes are CPython 3.9 through 3.15 and PyPy.
 - Code must remain Python 3.9-compatible. Pre-commit enforces this with
   `pyupgrade --py39-plus`.
 - The default branch is `master`; releases are published from bare version tags
