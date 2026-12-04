@@ -64,21 +64,21 @@ jobs:
         run: uv sync --locked
 
       - name: Run tests
-        if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14') }}
+        if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15') }}
         run: uv run --no-sync pytest -ra tests/
 
       - name: Run tests with coverage
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15'
         run: uv run --no-sync pytest -ra --cov=persiantools --cov-report=xml tests/
 
       - name: Run performance tests
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15'
         env:
           PERSIANTOOLS_PERF_TESTS: "1"
         run: uv run --no-sync pytest -ra -s tests/test_performance.py
 
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15'
         uses: codecov/codecov-action@v7
         with:
           files: coverage.xml
