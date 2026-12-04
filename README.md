@@ -16,7 +16,7 @@ If you know `datetime.date` and `datetime.datetime`, you already know `JalaliDat
 pip install persiantools
 ```
 
-Requires Python 3.9 or newer. No dependencies, except `tzdata` on Windows for timezone data.
+Requires Python 3.10 or newer. No dependencies, except `tzdata` on Windows for timezone data.
 
 ## Quick start
 

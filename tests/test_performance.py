@@ -1,10 +1,10 @@
 import gc
 import os
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from time import perf_counter_ns
-from typing import Callable
 
 import pytest
 

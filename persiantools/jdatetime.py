@@ -8,7 +8,7 @@ from datetime import datetime as dt
 from datetime import time as _time
 from datetime import timedelta, timezone, tzinfo
 from re import escape as re_escape
-from typing import ClassVar, Optional, SupportsFloat, SupportsIndex, Union, cast
+from typing import ClassVar, SupportsFloat, SupportsIndex, cast
 from zoneinfo import ZoneInfo
 
 from persiantools import digits
@@ -132,7 +132,7 @@ _ISO_TIME = re.compile(
     r"(?P<hour>[0-9]{2})(?:(?P<sep>:?)(?P<minute>[0-9]{2})"
     r"(?:(?P=sep)(?P<second>[0-9]{2})(?:[.,](?P<fraction>[0-9]+))?)?)?"
 )
-_Timestamp = Union[SupportsFloat, SupportsIndex]
+_Timestamp = SupportsFloat | SupportsIndex
 _INHERIT_TZ = object()
 
 # Years that are exceptions to the 33-year leap year rule.
@@ -233,16 +233,15 @@ def _days_before_year(year: int) -> int:
 
 
 def _index(value: SupportsIndex) -> int:
-    """Return operator.index(value) as an exact int.
+    """Return operator.index(value) as an exact int, as datetime stores its fields.
 
-    Python 3.10+ already does this; on 3.9 int subclasses such as bool pass
-    through unchanged, while datetime always stores plain ints.
+    CPython 3.10+ already does this, but PyPy 3.10 passes int subclasses through.
     """
     value = operator.index(value)
     return value if type(value) is int else int(value)
 
 
-def _timestamp_value(value: _Timestamp) -> Union[int, float]:
+def _timestamp_value(value: _Timestamp) -> int | float:
     """Use the numeric protocols accepted by CPython 3.15 on older runtimes too."""
     if hasattr(type(value), "__index__"):
         return _index(cast(SupportsIndex, value))
@@ -253,7 +252,7 @@ def _timestamp_value(value: _Timestamp) -> Union[int, float]:
     raise TypeError(f"timestamp must be a real number, not {type(value).__name__}")
 
 
-def _format_offset(offset: Optional[timedelta], sep: str) -> str:
+def _format_offset(offset: timedelta | None, sep: str) -> str:
     if offset is None:
         return ""
     sign = "-" if offset < timedelta(0) else "+"
@@ -1965,7 +1964,7 @@ class JalaliDateTime(JalaliDate):
         if "I" in fields:
             hour = fields["I"] % 12 + (12 if fields.get("pm") else 0)
 
-        tz: Optional[tzinfo] = None
+        tz: tzinfo | None = None
         if "z" in fields:
             tz = cls._parse_offset(fields["z"])
             if "Z" in fields:

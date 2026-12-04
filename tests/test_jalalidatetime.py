@@ -1406,7 +1406,7 @@ def test_time_fields_are_validated_like_datetime():
     value = JalaliDateTime(1400, 1, 1, True, fold=True)
     assert type(value.hour) is int and type(value.fold) is int
     assert value.hour == value.fold == 1
-    # date fields and ordinals too (on Python 3.9, operator.index() returns bool unchanged)
+    # date fields and ordinals too (PyPy 3.10's operator.index() returns int subclasses unchanged)
     jdate = JalaliDate(1400, True, True)
     assert type(jdate.month) is int and type(jdate.day) is int
     assert type(JalaliDate.fromordinal(True).day) is int

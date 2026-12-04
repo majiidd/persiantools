@@ -24,9 +24,9 @@ source of truth: [pyproject.toml](pyproject.toml), [Makefile](Makefile),
   dates/datetimes and Persian text utilities.
 - Runtime dependencies must stay at zero except for the current Windows-only
   `tzdata` dependency.
-- Supported runtimes are CPython 3.9 through 3.15 and PyPy.
-- Code must remain Python 3.9-compatible. Pre-commit enforces this with
-  `pyupgrade --py39-plus`.
+- Supported runtimes are CPython 3.10 through 3.15 and PyPy.
+- Code must remain Python 3.10-compatible. Pre-commit enforces this with
+  `pyupgrade --py310-plus`.
 - The default branch is `master`; releases are published from bare version tags
   such as `6.0.1`.
 
@@ -115,7 +115,7 @@ documented workflow.
 - Match the standard-library `datetime` API where `JalaliDate` or
   `JalaliDateTime` mirrors a `date` or `datetime` behavior.
 - Prefer clear, small functions over broad rewrites. Avoid unrelated refactors.
-- Keep code compatible with Python 3.9 and PyPy.
+- Keep code compatible with Python 3.10 and PyPy.
 - Use only the standard library at runtime unless a maintainer explicitly agrees
   to a dependency change.
 - Do not use `eval`.
