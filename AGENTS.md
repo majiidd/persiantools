@@ -60,6 +60,10 @@ make install
 
 This runs `uv sync --locked` and installs the pre-commit hooks.
 
+`pre-commit` is only installed on Python 3.11+ (its patched `filelock`
+dependency requires it), so use Python 3.11 or newer for `make install`,
+`make lint`, and `make check`. Tests still run on every supported version.
+
 Common commands:
 
 | Command | Use |

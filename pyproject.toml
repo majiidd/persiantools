@@ -76,10 +76,14 @@ Changelog = "https://github.com/majiidd/persiantools/blob/master/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
-    "pytest>=8.4.0,<9.0.0",
+    # pytest 9.0.3+ (GHSA-6w46-j5rx-g56g) needs Python 3.10+; 3.9 stays on the last 8.x.
+    "pytest>=9.0.3,<10.0.0; python_version >= '3.10'",
+    "pytest>=8.4.0,<9.0.0; python_version < '3.10'",
     "pytest-cov>=7.0.0,<8.0.0",
     "coverage>=7.10.0,<8.0.0",
-    "pre-commit>=4.3.0,<5.0.0",
+    # pre-commit pulls in virtualenv/filelock; patched filelock (4.2.1+) needs Python 3.11+.
+    # Linting runs on 3.11+ only (CI lints on 3.14).
+    "pre-commit>=4.3.0,<5.0.0; python_version >= '3.11'",
 ]
 
 [tool.uv]
