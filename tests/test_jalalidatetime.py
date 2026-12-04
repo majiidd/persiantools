@@ -4,11 +4,14 @@ import time
 from datetime import date, datetime
 from datetime import time as _time
 from datetime import timedelta, timezone
+from decimal import Decimal
+from fractions import Fraction
 from unittest import TestCase
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from persiantools import digits
 from persiantools.jdatetime import MAXYEAR, MINYEAR, JalaliDate, JalaliDateTime, _is_ascii_digit
 
 
@@ -75,10 +78,10 @@ class TestJalaliDateTime(TestCase):
             JalaliDateTime(1367, 2, 14, 4, 30, 0, 0, timezone.utc),
         )
         with pytest.warns(DeprecationWarning):
-            self.assertEqual(
-                JalaliDateTime.utcfromtimestamp(578723400),
-                JalaliDateTime(1367, 2, 14, 4, 30, 0, 0, tzinfo=timezone.utc),
-            )
+            # like datetime.utcfromtimestamp(), the result is naive UTC
+            utc = JalaliDateTime.utcfromtimestamp(578723400)
+        self.assertIsNone(utc.tzinfo)
+        self.assertEqual(utc, JalaliDateTime(1367, 2, 14, 4, 30))
 
         with pytest.raises(TypeError):
             JalaliDateTime._check_time_fields("20", 1, 61, 1000)
@@ -119,8 +122,10 @@ class TestJalaliDateTime(TestCase):
         with pytest.raises(TypeError):
             JalaliDateTime.check_utc_offset("utcoffset", 30)
 
-        with pytest.raises(ValueError):
-            JalaliDateTime.check_utc_offset("dst", timedelta(seconds=61))
+        JalaliDateTime.check_utc_offset("dst", timedelta(seconds=61))
+        for offset in (timedelta(days=1), -timedelta(days=1)):
+            with pytest.raises(ValueError):
+                JalaliDateTime.check_utc_offset("utcoffset", offset)
 
     def test_others(self):
         self.assertTrue(JalaliDateTime.fromtimestamp(time.time() - 10) <= JalaliDateTime.now())
@@ -144,8 +149,10 @@ class TestJalaliDateTime(TestCase):
         self.assertIsNone(JalaliDateTime.today().tzname())
         self.assertIsNone(JalaliDateTime.today().dst())
 
+        # datetime.timezone has no DST information, so dst() is None like datetime.datetime
         dt = JalaliDateTime(1367, 2, 14, 4, 30, 0, 0, timezone.utc)
-        self.assertEqual(dt.dst(), timedelta(0))
+        self.assertIsNone(dt.dst())
+        self.assertIsNone(dt.to_gregorian().dst())
 
         self.assertEqual(
             JalaliDateTime(1367, 2, 14, 4, 30, 0, 0).ctime(),
@@ -173,9 +180,10 @@ class TestJalaliDateTime(TestCase):
             "1367-02-14 04:30:00.000001+00:00",
         )
 
-    def test_dst_fixed_offset_zero(self):
+    def test_dst_fixed_offset_is_none(self):
         jdt = JalaliDateTime(1400, 1, 1, 12, 0, 0, tzinfo=timezone(timedelta(hours=3)))
-        assert jdt.dst() == timedelta(0)
+        assert jdt.dst() is None
+        assert jdt.dst() == jdt.to_gregorian().dst()
 
     def test_tzname_fixed_offset(self):
         jdt = JalaliDateTime(1400, 1, 1, 12, 0, 0, tzinfo=timezone(timedelta(hours=-4, minutes=-45)))
@@ -250,34 +258,34 @@ class TestJalaliDateTime(TestCase):
         self.assertFalse(JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) == "")
         self.assertTrue(JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) != "string")
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) < 1.55
 
         with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) < date(1988, 4, 5)
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) <= 100
 
         with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) <= JalaliDate(1367, 5, 5)
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) > timedelta(days=30)
 
         with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) > date(1988, 4, 5)
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) >= timezone.utc
 
         with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) >= JalaliDate(1392, 4, 5)
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) + JalaliDateTime(1367, 2, 14, 0, 0, 0, 0)
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) - []
 
     def test_hash(self):
@@ -462,7 +470,6 @@ class TestJalaliDateTime(TestCase):
             "+0360",  # Minute part out of range (>=60)
             "-0360",
             "+03:60",
-            " +0330",  # Leading space before offset
             "+0330 ",  # Trailing space after offset (will cause full string match failure)
             "GMT+0330",  # Non-standard prefix
         ]
@@ -532,7 +539,8 @@ class TestJalaliDateTime(TestCase):
         now_utc = datetime.now(timezone.utc)
         with pytest.warns(DeprecationWarning):
             jalali_now = JalaliDateTime.utcnow()
-        gregorian_now = jalali_now.to_gregorian()
+        self.assertIsNone(jalali_now.tzinfo)
+        gregorian_now = jalali_now.to_gregorian().replace(tzinfo=timezone.utc)
 
         self.assertTrue(
             abs(now_utc - gregorian_now) < timedelta(seconds=1),
@@ -1033,8 +1041,9 @@ class TestJalaliDateTime(TestCase):
         self.assertEqual(winter.tzname(), "EST")
 
     def test_strptime_p_without_i(self):
-        with pytest.raises(ValueError, match="using %p requires to use %I"):
-            JalaliDateTime.strptime("1400-01-01 AM", "%Y-%m-%d %p")
+        # as in CPython, %p only adjusts %I and is otherwise ignored
+        assert JalaliDateTime.strptime("1400-01-01 PM", "%Y-%m-%d %p") == JalaliDateTime(1400, 1, 1)
+        assert JalaliDateTime.strptime("1400-01-01 PM 03", "%Y-%m-%d %p %H").hour == 3
 
     def test_add_overflow(self):
         with pytest.raises(OverflowError):
@@ -1114,3 +1123,399 @@ class TestJalaliDateTime(TestCase):
 
         with pytest.warns(DeprecationWarning, match="utcfromtimestamp"):
             JalaliDateTime.utcfromtimestamp(578723400)
+
+
+@pytest.mark.parametrize("cls", [JalaliDate, JalaliDateTime])
+def test_strptime_date_directives(cls):
+    expected = cls(1403, 12, 30)
+    for fmt, data in (
+        ("%F", "1403-12-30"),
+        ("%D", "12/30/03"),
+        ("%m/%d/%y", "12/30/03"),
+        ("%Y%n%m%t%d", "14031230"),
+        ("%Y%t%m%n%d", "1403\t12 \n30"),
+        ("[%F] %%d.%%Y", "[1403-12-30] %d.%Y"),
+        ("%G-W%V-%u", expected.strftime("%G-W%V-%u")),
+    ):
+        assert cls.strptime(data, fmt) == expected
+    for fmt in ("%F", "%D", "%Y%n%m%t%d", "%G-W%V-%u"):
+        assert cls.strptime(expected.strftime(fmt, locale="fa"), fmt, locale="fa") == expected
+    for fmt, data in (
+        ("%F", "1402-12-30"),
+        ("[%F]", "1403-12-30"),
+        ("%F", "1403-12-30\n"),
+        ("%G %V", "1403 12"),
+        ("%V %u", "12 3"),
+    ):
+        with pytest.raises(ValueError):
+            cls.strptime(data, fmt)
+
+
+@pytest.mark.parametrize("cls", [JalaliDate, JalaliDateTime])
+def test_strptime_day_requires_year(cls):
+    for fmt, data in (("%m-%d", "01-02"), ("%%Y %m-%d", "%Y 01-02"), ("%%F %d", "%F 02")):
+        with pytest.raises(ValueError, match="%d.*year"):
+            cls.strptime(data, fmt)
+    with pytest.warns(DeprecationWarning, match="day of month without a year"):
+        assert cls.strptime("02- 3", "%m-%e") == cls(1, 2, 3)
+    assert cls.strptime("1403-02- 3", "%Y-%m-%e") == cls(1403, 2, 3)
+    assert cls.strptime("1403-02-03 %e", "%F %%e") == cls(1403, 2, 3)
+
+
+@pytest.mark.parametrize("cls", [JalaliDate, JalaliDateTime])
+def test_last_day_of_week_54(cls):
+    last = cls(1399, 12, 30)
+    assert last.isocalendar() == (1399, 54, 1)
+    assert cls.fromisocalendar(*last.isocalendar()) == last
+    assert cls.fromisoformat("1399-W54-1") == last
+    for fmt in ("%G-W%V-%u", "%Y %U %w", "%Y %W %w"):
+        assert cls.strptime(last.strftime(fmt), fmt) == last
+    for year, day in ((1399, 2), (1400, 1)):
+        with pytest.raises(ValueError):
+            cls.fromisocalendar(year, 54, day)
+    with pytest.raises(TypeError):
+        cls.fromisocalendar(1399, 54.0, 1)
+    for args in ((2**31, 1, 1), (1399, -(2**31) - 1, 1), (1399, 1, 2**32)):
+        with pytest.raises(OverflowError):
+            cls.fromisocalendar(*args)
+
+
+@pytest.mark.parametrize("directive", ["%z", "%:z"])
+def test_strptime_utc_offsets(directive):
+    fmt = "%F %T.%f" + directive
+    for suffix, offset in (
+        ("", None),
+        ("Z", timedelta(0)),
+        ("+03:30", timedelta(hours=3, minutes=30)),
+        ("-00:00:01.03", -timedelta(seconds=1, microseconds=30000)),
+        ("+00:00:00.000001", timedelta(microseconds=1)),
+    ):
+        value = JalaliDateTime.strptime("1403-12-30 01:02:03.12" + suffix, fmt)
+        assert value.utcoffset() == offset
+        assert value.microsecond == 120000
+        assert JalaliDateTime.strptime(value.strftime(fmt), fmt) == value
+        assert JalaliDateTime.fromisoformat(value.isoformat()).utcoffset() == offset
+        assert JalaliDate.strptime("1403-12-30" + suffix, "%F" + directive) == JalaliDate(1403, 12, 30)
+
+    for suffix in ("+24:00", "+00:60", "-00:00:99", "+03:30.1", "+03:3001", "-0330:15", "z"):
+        with pytest.raises(ValueError):
+            JalaliDateTime.strptime("1403-01-01" + suffix, "%F" + directive)
+
+    assert JalaliDateTime.strptime("-033015.25", "%z").utcoffset() == -timedelta(hours=3, minutes=30, seconds=15.25)
+    with pytest.raises(ValueError):
+        JalaliDateTime.strptime("-033015.25", "%:z")
+
+
+@pytest.mark.parametrize("locale", ["en", "fa"])
+def test_strptime_12_hour_round_trip(locale):
+    for hour in range(24):
+        value = JalaliDateTime(1403, 1, 1, hour, locale=locale)
+        assert JalaliDateTime.strptime(value.strftime("%F %I %p"), "%F %I %p", locale) == value
+    assert JalaliDateTime.strptime("12", "%I").hour == 0
+    assert JalaliDateTime.strptime("03", "%I").hour == 3
+
+
+@pytest.mark.parametrize("value", [Decimal("578723400.125"), Fraction(4629787201, 8)])
+def test_real_timestamps(value):
+    timestamp = float(value)
+    assert JalaliDate.fromtimestamp(value).to_gregorian() == date.fromtimestamp(timestamp)
+    for tz in (None, timezone.utc, ZoneInfo("America/New_York")):
+        assert JalaliDateTime.fromtimestamp(value, tz).to_gregorian() == datetime.fromtimestamp(timestamp, tz)
+    with pytest.warns(DeprecationWarning):
+        assert JalaliDateTime.utcfromtimestamp(value).to_gregorian() == datetime.fromtimestamp(
+            timestamp, timezone.utc
+        ).replace(tzinfo=None)
+
+
+def test_timestamp_numeric_protocols():
+    class FloatTimestamp:
+        def __float__(self):
+            return 578723400.25
+
+    class IndexTimestamp(FloatTimestamp):
+        def __index__(self):
+            return 578723401
+
+    for factory in (JalaliDate.fromtimestamp, JalaliDateTime.fromtimestamp):
+        assert factory(FloatTimestamp()) == factory(578723400.25)
+        assert factory(IndexTimestamp()) == factory(578723401)
+        for invalid in ("578723400", b"0", 3 + 0j):
+            with pytest.raises(TypeError):
+                factory(invalid)
+
+
+def test_iso_end_of_jalali_day():
+    for text, expected in (
+        ("1403-06-31T24", JalaliDateTime(1403, 7, 1)),
+        ("14031229T240000", JalaliDateTime(1403, 12, 30)),
+        ("۱۴۰۳-۱۲-۳۰T۲۴:۰۰Z", JalaliDateTime(1404, 1, 1, tzinfo=timezone.utc)),
+        ("1402-12-29T24:00+03:30", JalaliDateTime(1403, 1, 1, tzinfo=timezone(timedelta(hours=3.5)))),
+    ):
+        result = JalaliDateTime.fromisoformat(text)
+        assert result == expected
+        assert result.tzinfo == expected.tzinfo
+    for clock in (
+        "24:01",
+        "24:00:01",
+        "24:00:00.000001",
+        "25:00",
+        "12:30+01:60",
+        "12:30-00:00:60",
+        "12Z03:00",
+        "12: 2",
+        "12:00:०१",
+        "12:00:00.",
+        "",
+    ):
+        with pytest.raises(ValueError):
+            JalaliDateTime.fromisoformat("1403-01-01T" + clock)
+    for text in ("1402-12-30T24:00", JalaliDate.max.isoformat() + "T24:00"):
+        with pytest.raises(ValueError):
+            JalaliDateTime.fromisoformat(text)
+
+
+@pytest.mark.parametrize("cls", [JalaliDate, JalaliDateTime])
+def test_iso_rejects_malformed_date_fields(cls):
+    for text in ("1401-+1-01", "1401-01- 1", "1401W+2", "1401010112", "1401-０１-01"):
+        with pytest.raises(ValueError):
+            cls.fromisoformat(text)
+
+
+def test_combine_timezone_override():
+    date_part = JalaliDate(1403, 1, 1)
+    clock = _time(1, 30, tzinfo=timezone.utc, fold=1)
+    assert JalaliDateTime.combine(date_part, clock).tzinfo is timezone.utc
+    for tz in (None, ZoneInfo("Asia/Tehran")):
+        result = JalaliDateTime.combine(date_part, clock, tzinfo=tz)
+        assert result.tzinfo is tz
+        assert result.fold == 1
+        assert result.time() == clock.replace(tzinfo=None)
+
+
+def test_iso_offset_range_and_separator_errors():
+    with pytest.raises(ValueError, match="minute must be in 0..59"):
+        JalaliDateTime.fromisoformat("1403-01-01T11:30+02:60")
+    with pytest.raises(ValueError, match="day 30 must be in range 1..29"):
+        JalaliDateTime.fromisoformat("1402-12-30T24:00")
+    for clock in ("12:Z", "12:30:Z", "12:30:00:+03:30"):
+        with pytest.raises(ValueError):
+            JalaliDateTime.fromisoformat("1403-01-01T" + clock)
+    for sep in (65, "", "TT"):
+        with pytest.raises(TypeError):
+            JalaliDateTime(1403, 1, 1).isoformat(sep)
+
+
+def _outcome(func, *args):
+    """The result, or the exception type, of calling func(*args)."""
+    try:
+        return func(*args)
+    except Exception as exc:
+        return type(exc)
+
+
+_GREGORIAN_DATE = date(2021, 3, 21)
+_GREGORIAN_DATETIME = datetime(2021, 3, 21, 12, 30)
+_JALALI_DATE = JalaliDate(1400, 1, 1)
+_JALALI_DATETIME = JalaliDateTime(1400, 1, 1, 12, 30)
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        lambda a, b: a == b,
+        lambda a, b: a != b,
+        lambda a, b: a < b,
+        lambda a, b: a <= b,
+        lambda a, b: a > b,
+        lambda a, b: a >= b,
+        lambda a, b: a + b,
+        lambda a, b: a - b,
+    ],
+)
+@pytest.mark.parametrize(
+    "jalali, gregorian",
+    [
+        ((_JALALI_DATE, 1), (_GREGORIAN_DATE, 1)),
+        ((_JALALI_DATE, "x"), (_GREGORIAN_DATE, "x")),
+        ((_JALALI_DATE, _JALALI_DATETIME), (_GREGORIAN_DATE, _GREGORIAN_DATETIME)),
+        ((_JALALI_DATE, _GREGORIAN_DATETIME), (_GREGORIAN_DATE, _GREGORIAN_DATETIME)),
+        ((_JALALI_DATETIME, 1.5), (_GREGORIAN_DATETIME, 1.5)),
+        ((_JALALI_DATETIME, _JALALI_DATE), (_GREGORIAN_DATETIME, _GREGORIAN_DATE)),
+        ((_JALALI_DATETIME, _GREGORIAN_DATE), (_GREGORIAN_DATETIME, _GREGORIAN_DATE)),
+        ((_JALALI_DATE, timedelta(1)), (_GREGORIAN_DATE, timedelta(1))),
+        ((_JALALI_DATETIME, timedelta(1)), (_GREGORIAN_DATETIME, timedelta(1))),
+    ],
+)
+def test_operator_outcomes_match_stdlib(op, jalali, gregorian):
+    # Unsupported operands raise TypeError (not NotImplementedError) in both
+    # operand orders, and dates never compare or subtract with datetimes.
+    for j_args, g_args in ((jalali, gregorian), (jalali[::-1], gregorian[::-1])):
+        expected = _outcome(op, *g_args)
+        actual = _outcome(op, *j_args)
+        if isinstance(expected, type):
+            assert actual is expected
+        elif isinstance(expected, (bool, timedelta)):
+            assert actual == expected
+        else:
+            jalali_cls = type(j_args[0]) if isinstance(j_args[0], JalaliDate) else type(j_args[1])
+            assert actual == jalali_cls(expected)
+
+
+@pytest.mark.parametrize(
+    "jalali, gregorian",
+    [
+        (JalaliDate(1400, 1, 1), date(2021, 3, 21)),
+        (JalaliDateTime(1400, 1, 1, 3, 30), datetime(2021, 3, 21, 3, 30)),
+        (JalaliDateTime(1400, 1, 1, tzinfo=timezone.utc), datetime(2021, 3, 21, tzinfo=timezone.utc)),
+        (
+            JalaliDateTime(1400, 1, 1, 3, 30, tzinfo=timezone(timedelta(hours=3.5))),
+            datetime(2021, 3, 21, tzinfo=timezone.utc),
+        ),
+        (
+            JalaliDateTime(1400, 8, 16, 1, 30, tzinfo=ZoneInfo("America/New_York"), fold=1),
+            datetime(2021, 11, 7, 1, 30, tzinfo=ZoneInfo("America/New_York"), fold=1),
+        ),
+    ],
+)
+def test_equal_objects_hash_equal(jalali, gregorian):
+    assert jalali == gregorian
+    assert hash(jalali) == hash(gregorian)
+    assert gregorian in {jalali}
+    assert jalali in {gregorian}
+
+
+def test_time_fields_are_validated_like_datetime():
+    for args in ((0, 1.5), (0, 0, 1.0), (0, 0, 0, 1.0), ("1",)):
+        with pytest.raises(TypeError):
+            JalaliDateTime(1400, 1, 1, *args)
+    with pytest.raises(TypeError):
+        JalaliDateTime(1400, 1, 1, fold=1.0)
+    with pytest.raises(TypeError):
+        JalaliDateTime(1400, 1, 1).replace(minute=1.0)
+    with pytest.raises(ValueError, match="fold must be either 0 or 1, not 2"):
+        JalaliDateTime(1400, 1, 1, fold=2)
+    with pytest.raises(TypeError, match="not type 'int'"):
+        JalaliDateTime(1400, 1, 1, tzinfo=1)
+    value = JalaliDateTime(1400, 1, 1, True, fold=True)
+    assert type(value.hour) is int and type(value.fold) is int
+    assert value.hour == value.fold == 1
+
+
+def test_fromordinal_validation():
+    with pytest.raises(ValueError, match="ordinal must be >= 1"):
+        JalaliDate.fromordinal(0)
+    with pytest.raises(ValueError, match="year must be in"):
+        JalaliDate.fromordinal(JalaliDate.max.toordinal() + 1)
+    for cls in (JalaliDate, JalaliDateTime):
+        with pytest.raises(TypeError):
+            cls.fromordinal(1.0)
+
+
+def test_iso_week_errors_report_the_whole_string():
+    for cls in (JalaliDate, JalaliDateTime):
+        with pytest.raises(ValueError, match="Invalid isoformat string: '1400-W60-1'"):
+            cls.fromisoformat("1400-W60-1")
+    with pytest.raises(ValueError, match="year must be in"):
+        JalaliDate.fromisocalendar(0, 1, 1)
+
+
+def test_isoformat_timespec_type():
+    with pytest.raises(TypeError):
+        JalaliDateTime(1400, 1, 1).isoformat(timespec=1)
+
+
+def test_tzinfo_errors_propagate():
+    from datetime import tzinfo
+
+    class Broken(tzinfo):
+        def utcoffset(self, value):
+            raise RuntimeError("utcoffset")
+
+        def tzname(self, value):
+            raise RuntimeError("tzname")
+
+        def dst(self, value):
+            raise RuntimeError("dst")
+
+    value = JalaliDateTime(1400, 1, 1, tzinfo=Broken())
+    for method in (value.utcoffset, value.tzname, value.dst):
+        with pytest.raises(RuntimeError):
+            method()
+    with pytest.raises(ValueError, match=r"utcoffset\(\)=1 day, 0:00:00, must be strictly between"):
+        JalaliDateTime.check_utc_offset("utcoffset", timedelta(days=1))
+
+
+def test_naive_aware_messages():
+    aware = JalaliDateTime(1400, 1, 1, tzinfo=timezone.utc)
+    with pytest.raises(TypeError, match="can't compare offset-naive and offset-aware datetimes"):
+        aware < JalaliDateTime(1400, 1, 1)  # noqa: B015
+    with pytest.raises(TypeError, match="can't subtract offset-naive and offset-aware datetimes"):
+        aware - JalaliDateTime(1400, 1, 1)
+
+
+@pytest.mark.parametrize("locale", ["en", "fa"])
+def test_extra_strftime_directives_round_trip(locale):
+    for hour in (0, 9, 12, 21):
+        value = JalaliDateTime(1403, 12, 30, hour, 5, 6, locale=locale)
+        h12 = hour % 12 or 12
+        expected = {
+            "%C": "14",
+            "%h": value.strftime("%b"),
+            "%k": f"{hour:2}",
+            "%l": f"{h12:2}",
+            "%r": value.strftime("%I:%M:%S %p"),
+        }
+        if locale == "fa":
+            expected = {key: digits.en_to_fa(text) for key, text in expected.items()}
+        for directive, text in expected.items():
+            assert value.strftime(directive) == text
+        for fmt, parsed in (
+            ("%F %k:%M", value.replace(second=0)),
+            ("%F %l:%M %p", value.replace(second=0)),
+            ("%F %r", value),
+        ):
+            assert JalaliDateTime.strptime(value.strftime(fmt), fmt, locale) == parsed
+
+
+def test_strptime_matches_stdlib_parsing_rules():
+    # whitespace in the format matches any run of whitespace
+    assert JalaliDateTime.strptime("1400   1 \t 1", "%Y %m %d") == JalaliDateTime(1400, 1, 1)
+    # space-padded hours, as produced by %k and %l
+    assert JalaliDateTime.strptime("1400-01-01  3", "%F %H").hour == 3
+    assert JalaliDateTime.strptime("1400-01-01  3 PM", "%F %I %p").hour == 15
+    # %z and %Z together give a named fixed offset
+    value = JalaliDateTime.strptime("1400-01-01 +0330 IRST", "%F %z %Z")
+    assert value.utcoffset() == timedelta(hours=3, minutes=30)
+    assert value.tzname() == "IRST"
+    # CPython's error messages
+    with pytest.raises(ValueError, match="stray % in format"):
+        JalaliDate.strptime("1400%", "%Y%")
+    with pytest.raises(ValueError, match="'Q' is a bad directive in format"):
+        JalaliDate.strptime("1400", "%Y%Q")
+    with pytest.raises(ValueError, match="time data '1400' does not match format"):
+        JalaliDate.strptime("1400", "%Y-%m")
+    with pytest.raises(ValueError, match="ISO week directive '%V' is incompatible with the year directive"):
+        JalaliDate.strptime("1400 05 1", "%Y %V %u")
+    with pytest.raises(ValueError, match="'%j' is not compatible with ISO year directive"):
+        JalaliDate.strptime("1400 05 1 3", "%G %V %u %j")
+    for args in ((1, "%Y"), ("1400", 1)):
+        with pytest.raises(TypeError, match="strptime\\(\\) argument"):
+            JalaliDate.strptime(*args)
+
+
+def test_subclasses_are_preserved():
+    class MyDate(JalaliDate):
+        pass
+
+    class MyDateTime(JalaliDateTime):
+        pass
+
+    d = MyDate(1400, 1, 1)
+    for result in (d + timedelta(1), d - timedelta(1), d.replace(day=2), MyDate.fromordinal(5)):
+        assert type(result) is MyDate
+    assert ".MyDate(1400, 1, 1," in repr(d)
+
+    t = MyDateTime(1400, 1, 1, tzinfo=timezone.utc)
+    for result in (t + timedelta(1), t - timedelta(1), t.replace(day=2), t.astimezone(timezone.utc)):
+        assert type(result) is MyDateTime
+    assert ".MyDateTime(1400, 1, 1, 0, 0, tzinfo=" in repr(t)

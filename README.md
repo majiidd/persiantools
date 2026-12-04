@@ -115,6 +115,9 @@ JalaliDate(1367, 2, 14, Chaharshanbeh)
 
 >>> JalaliDateTime.strptime("1367/02/14 14:30", "%Y/%m/%d %H:%M")
 JalaliDateTime(1367, 2, 14, 14, 30)
+
+>>> JalaliDateTime.strptime("۱۴۰۳-۱۲-۳۰ ۲۳:۵۹:۵۹+۰۳:۳۰", "%F %T%:z", locale="fa").isoformat()
+'1403-12-30T23:59:59+03:30'
 ```
 
 A date created with `locale="fa"` renders itself with Persian digits and names everywhere:
@@ -146,6 +149,7 @@ True
 ```
 
 They are also hashable (usable as dict keys) and picklable, like the standard library types.
+An object hashes like the Gregorian value it equals, so `datetime.date(1988, 5, 4) in {JalaliDate(1367, 2, 14)}` is `True`.
 
 ## Digits
 

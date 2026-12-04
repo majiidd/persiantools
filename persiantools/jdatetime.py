@@ -8,10 +8,10 @@ from datetime import datetime as dt
 from datetime import time as _time
 from datetime import timedelta, timezone, tzinfo
 from re import escape as re_escape
-from typing import ClassVar
+from typing import ClassVar, Optional, SupportsFloat, SupportsIndex, Union, cast
 from zoneinfo import ZoneInfo
 
-from persiantools import digits, utils
+from persiantools import digits
 
 MINYEAR = 1
 MAXYEAR = 9377
@@ -115,8 +115,6 @@ _MONTH_COUNT = [
     [29, 30, 336],
 ]
 
-_FRACTION_CORRECTION = [100000, 10000, 1000, 100, 10]
-
 _MONTH_DAYS = tuple(row[0] for row in _MONTH_COUNT)
 _MONTH_DAYS_LEAP = tuple(row[1] for row in _MONTH_COUNT)
 _DAYS_BEFORE_MONTH = tuple(row[2] for row in _MONTH_COUNT)
@@ -124,6 +122,18 @@ _DAYS_BEFORE_MONTH = tuple(row[2] for row in _MONTH_COUNT)
 _LOCALES = ("en", "fa")
 
 _STRFTIME_DIRECTIVE_RE = re.compile(r"%(:z|.)")
+
+_ISO_DATE = re.compile(
+    r"(?P<year>[0-9]{4})(?P<sep>-?)"
+    r"(?:W(?P<week>[0-9]{2})(?:(?P=sep)(?P<weekday>[1-7]))?"
+    r"|(?P<month>[0-9]{2})(?P=sep)(?P<day>[0-9]{2}))"
+)
+_ISO_TIME = re.compile(
+    r"(?P<hour>[0-9]{2})(?:(?P<sep>:?)(?P<minute>[0-9]{2})"
+    r"(?:(?P=sep)(?P<second>[0-9]{2})(?:[.,](?P<fraction>[0-9]+))?)?)?"
+)
+_Timestamp = Union[SupportsFloat, SupportsIndex]
+_INHERIT_TZ = object()
 
 # Years that are exceptions to the 33-year leap year rule.
 # fmt: off
@@ -220,6 +230,36 @@ def _days_before_year(year: int) -> int:
         days += bisect_left(_ANCIENT_FLIPS_ON, year) - bisect_left(_ANCIENT_FLIPS_OFF, year)
 
     return days
+
+
+def _timestamp_value(value: _Timestamp) -> Union[int, float]:
+    """Use the numeric protocols accepted by CPython 3.15 on older runtimes too."""
+    if hasattr(type(value), "__index__"):
+        return operator.index(cast(SupportsIndex, value))
+    if isinstance(value, float):
+        return value
+    if hasattr(type(value), "__float__"):
+        return float(value)
+    raise TypeError(f"timestamp must be a real number, not {type(value).__name__}")
+
+
+def _format_offset(offset: Optional[timedelta], sep: str) -> str:
+    if offset is None:
+        return ""
+    sign = "-" if offset < timedelta(0) else "+"
+    offset = abs(offset)
+    hours, remainder = divmod(offset.seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    result = f"{sign}{hours:02}{sep}{minutes:02}"
+    if seconds or offset.microseconds:
+        result += f"{sep}{seconds:02}"
+    if offset.microseconds:
+        result += f".{offset.microseconds:06}"
+    return result
+
+
+class _IsoFormatError(ValueError):
+    """An ISO syntax error, to be reported with the caller's full input string."""
 
 
 def _is_ascii_digit(c: str) -> bool:
@@ -383,14 +423,14 @@ class JalaliDate:
         day = operator.index(day)
 
         if not MINYEAR <= year <= MAXYEAR:
-            raise ValueError(f"year must be in {MINYEAR}..{MAXYEAR}", year)
+            raise ValueError(f"year must be in {MINYEAR}..{MAXYEAR}, not {year}")
 
         if not 1 <= month <= 12:
-            raise ValueError("month must be in 1..12", month)
+            raise ValueError(f"month must be in 1..12, not {month}")
 
         dim = cls.days_in_month(month, year)
         if not 1 <= day <= dim:
-            raise ValueError(f"day must be in 1..{dim}", day)
+            raise ValueError(f"day {day} must be in range 1..{dim} for month {month} in year {year}")
 
         if locale not in _LOCALES:
             raise ValueError("locale must be 'en' or 'fa'")
@@ -631,6 +671,10 @@ class JalaliDate:
 
     @classmethod
     def fromordinal(cls, n: int):
+        n = operator.index(n)
+        if n < 1:
+            raise ValueError("ordinal must be >= 1")
+
         return cls._from_days(n)
 
     @classmethod
@@ -652,11 +696,16 @@ class JalaliDate:
 
         Raises:
             ValueError: If year, week, or day do not identify a valid date of that year.
+            OverflowError: If any argument exceeds the signed C int range used by CPython.
         """
+        year, week, day = operator.index(year), operator.index(week), operator.index(day)
+        if any(value < -(2**31) or value >= 2**31 for value in (year, week, day)):
+            raise OverflowError("fromisocalendar argument is outside the signed 32-bit integer range")
         if not MINYEAR <= year <= MAXYEAR:
-            raise ValueError(f"Year is out of range: {year}")
+            raise ValueError(f"year must be in {MINYEAR}..{MAXYEAR}, not {year}")
 
-        if not 1 <= week <= 53:
+        # A leap year starting on Jomeh ends on the first day of week 54.
+        if not 1 <= week <= 54:
             raise ValueError(f"Invalid week: {week}")
 
         if not 1 <= day <= 7:
@@ -697,62 +746,34 @@ class JalaliDate:
 
         try:
             return cls(*cls._parse_isoformat_date(digits.fa_to_en(date_string)))
-        except Exception:
-            raise ValueError(f"Invalid isoformat string: {date_string!r}")
+        except _IsoFormatError:
+            raise ValueError(f"Invalid isoformat string: {date_string!r}") from None
 
     @classmethod
     def _parse_isoformat_date(cls, dtstr: str):
-        # Port of CPython's `_parse_isoformat_date` (Python 3.11+), adapted to
-        # the Jalali calendar. Accepts YYYY-MM-DD, YYYYMMDD and the week-date
-        # forms YYYY-Www[-D] / YYYYWww[d]. ASCII-only input is assumed.
-        if len(dtstr) < 7 or not dtstr[0:4].isdigit():
-            raise ValueError("Invalid ISO string")
+        match = _ISO_DATE.fullmatch(dtstr)
+        if match is None:
+            raise _IsoFormatError("Invalid ISO string")
 
-        year = int(dtstr[0:4])
-        has_sep = dtstr[4] == "-"
-
-        pos = 4 + has_sep
-        if dtstr[pos : pos + 1] == "W":
-            # YYYY-?Www-?D?
-            pos += 1
-            weekno = int(dtstr[pos : pos + 2])
-            pos += 2
-
-            dayno = 1
-            if len(dtstr) > pos:
-                if (dtstr[pos : pos + 1] == "-") != has_sep:
-                    raise ValueError("Inconsistent use of dash separator")
-
-                pos += has_sep
-
-                dayno = int(dtstr[pos : pos + 1])
-                pos += 1
-
-            if pos != len(dtstr):
-                raise ValueError("Invalid ISO string")
-
-            result = JalaliDate.fromisocalendar(year, weekno, dayno)
+        year = int(match["year"])
+        if match["week"] is not None:
+            # As in CPython, an invalid week date is a syntax error of the
+            # whole string, while month/day range errors keep their message.
+            try:
+                result = JalaliDate.fromisocalendar(year, int(match["week"]), int(match["weekday"] or 1))
+            except ValueError:
+                raise _IsoFormatError("Invalid ISO week date") from None
             return [result.year, result.month, result.day]
-        else:
-            month = int(dtstr[pos : pos + 2])
-            pos += 2
 
-            if (dtstr[pos : pos + 1] == "-") != has_sep:
-                raise ValueError("Inconsistent use of dash separator")
-
-            pos += has_sep
-            day = int(dtstr[pos : pos + 2])
-
-            if pos + 2 != len(dtstr):
-                raise ValueError("Invalid ISO string")
-
-            cls._check_date_fields(year, month, day, "en")
-
-            return [year, month, day]
+        month, day = int(match["month"]), int(match["day"])
+        cls._check_date_fields(year, month, day, "en")
+        return [year, month, day]
 
     def __hash__(self):
+        # Instances compare equal to their Gregorian counterparts, so they
+        # must hash like them too.
         if self._hashcode == -1:
-            self._hashcode = hash(self.__getstate__())
+            self._hashcode = hash(self.to_gregorian())
 
         return self._hashcode
 
@@ -771,7 +792,8 @@ class JalaliDate:
         return self.__class__, self.__getstate__()
 
     def __repr__(self):
-        return f"JalaliDate({self._year}, {self._month}, {self._day}, {WEEKDAY_NAMES_EN[self.weekday()]})"
+        name = type(self).__qualname__
+        return f"{name}({self._year}, {self._month}, {self._day}, {WEEKDAY_NAMES_EN[self.weekday()]})"
 
     resolution = timedelta(1)
 
@@ -810,15 +832,16 @@ class JalaliDate:
         if locale is None:
             locale = self._locale
 
-        return JalaliDate(year, month, day, locale)
+        return type(self)(year, month, day, locale)
 
     def __replace__(self, **changes):
         """Support for copy.replace() (Python 3.13+)."""
         return self.replace(**changes)
 
     @classmethod
-    def fromtimestamp(cls, timestamp: float):
-        return cls(date.fromtimestamp(timestamp))
+    def fromtimestamp(cls, timestamp: _Timestamp):
+        """Return the local Jalali date for a real-valued POSIX timestamp."""
+        return cls(date.fromtimestamp(_timestamp_value(timestamp)))
 
     def weekday(self) -> int:
         """
@@ -929,19 +952,27 @@ class JalaliDate:
             month_names_abbr = MONTH_NAMES_ABBR_EN
             day_names = WEEKDAY_NAMES_EN
             day_names_abbr = WEEKDAY_NAMES_ABBR_EN
-            am = "AM"
+            periods = ("AM", "PM")
         else:
             month_names = MONTH_NAMES_FA
             month_names_abbr = MONTH_NAMES_ABBR_FA
             day_names = WEEKDAY_NAMES_FA
             day_names_abbr = WEEKDAY_NAMES_ABBR_FA
-            am = "ق.ظ"
+            periods = ("ق.ظ", "ب.ظ")
 
-        if "%c" in fmt:
-            fmt = utils.replace(fmt, {"%c": "%A %d %B %Y"})
-
-        if "%x" in fmt:
-            fmt = utils.replace(fmt, {"%x": "%y/%m/%d"})
+        clock = self if isinstance(self, JalaliDateTime) else None
+        aliases = {
+            "c": "%A %d %B %Y %H:%M:%S" if clock is not None else "%A %d %B %Y",
+            "x": "%y/%m/%d",
+            "D": "%m/%d/%y",
+            "F": "%Y-%m-%d",
+            "X": "%H:%M:%S",
+            "T": "%H:%M:%S",
+            "R": "%H:%M",
+            "r": "%I:%M:%S %p",
+            "h": "%b",
+        }
+        fmt = _STRFTIME_DIRECTIVE_RE.sub(lambda m: aliases.get(m[1], m[0]), fmt)
 
         # Single-pass substitution with lazily computed values: only the
         # directives actually present in the format string are evaluated,
@@ -960,17 +991,21 @@ class JalaliDate:
 
             if code == "d":
                 value = "%02d" % self._day
+            elif code == "e":
+                value = f"{self._day:2}"
             elif code == "m":
                 value = "%02d" % self._month
             elif code == "y":
                 value = "%02d" % (self._year % 100)
-            elif code == "Y":
+            elif code in ("G", "Y"):
                 value = "%04d" % self._year
+            elif code == "C":
+                value = "%02d" % (self._year // 100)
             elif code == "b":
                 value = month_names_abbr[self._month]
             elif code == "B":
                 value = month_names[self._month]
-            elif code == "a" or code == "A" or code == "w":
+            elif code in ("a", "A", "w", "u"):
                 if weekday < 0:
                     weekday = self.weekday()
 
@@ -979,24 +1014,37 @@ class JalaliDate:
                 elif code == "A":
                     value = day_names[weekday]
                 else:
-                    value = str(weekday)
+                    value = str(weekday + (code == "u"))
             elif code == "j":
                 value = "%03d" % (_DAYS_BEFORE_MONTH[self._month] + self._day)
-            elif code == "U" or code == "W":
+            elif code in ("U", "W", "V"):
                 if week_of_year < 0:
                     week_of_year = self.week_of_year()
 
                 value = "%02d" % week_of_year
-            elif code == "H" or code == "I" or code == "M" or code == "S":
-                value = "00"
+            elif code in ("H", "k"):
+                hour = clock.hour if clock is not None else 0
+                value = f"{hour:02}" if code == "H" else f"{hour:2}"
+            elif code in ("I", "l"):
+                hour = (clock.hour if clock is not None else 0) % 12 or 12
+                value = f"{hour:02}" if code == "I" else f"{hour:2}"
+            elif code == "M":
+                value = f"{clock.minute if clock is not None else 0:02}"
+            elif code == "S":
+                value = f"{clock.second if clock is not None else 0:02}"
             elif code == "p":
-                value = am
+                value = periods[1] if clock is not None and clock.hour >= 12 else periods[0]
             elif code == "f":
-                value = "000000"
-            elif code == ":z" or code == "z" or code == "Z":
-                value = ""
-            elif code == "X":
-                value = "00:00:00"
+                value = f"{clock.microsecond if clock is not None else 0:06}"
+            elif code in (":z", "z"):
+                offset = clock.utcoffset() if clock is not None else None
+                value = _format_offset(offset, ":" if code == ":z" else "")
+            elif code == "Z":
+                value = (clock.tzname() or "") if clock is not None else ""
+            elif code == "n":
+                value = "\n"
+            elif code == "t":
+                value = "\t"
             elif code == "%":
                 value = "%"
             else:
@@ -1027,65 +1075,50 @@ class JalaliDate:
 
         return (t1 > t2) - (t1 < t2)
 
+    def _compare_to(self, other):
+        """Three-way compare with a plain date operand, or None for any other type.
+
+        As in the standard library, a date never compares or subtracts with a
+        datetime, so JalaliDateTime and datetime.datetime are not dates here.
+        """
+        if isinstance(other, JalaliDate):
+            if isinstance(other, JalaliDateTime):
+                return None
+            return self._compare(other)
+        if isinstance(other, date) and not isinstance(other, dt):
+            return self._compare_date(other)
+        return None
+
     def __eq__(self, other):
-        if isinstance(other, JalaliDate):
-            return self._compare(other) == 0
-        elif isinstance(other, date):
-            return self._compare_date(other) == 0
-
-        return False
-
-    def __ne__(self, other):
-        if isinstance(other, JalaliDate):
-            return self._compare(other) != 0
-        elif isinstance(other, date):
-            return self._compare_date(other) != 0
-
-        return True
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c == 0
 
     def __le__(self, other):
-        if isinstance(other, JalaliDate):
-            return self._compare(other) <= 0
-        elif isinstance(other, date):
-            return self._compare_date(other) <= 0
-
-        raise NotImplementedError
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c <= 0
 
     def __lt__(self, other):
-        if isinstance(other, JalaliDate):
-            return self._compare(other) < 0
-        elif isinstance(other, date):
-            return self._compare_date(other) < 0
-
-        raise NotImplementedError
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c < 0
 
     def __ge__(self, other):
-        if isinstance(other, JalaliDate):
-            return self._compare(other) >= 0
-        elif isinstance(other, date):
-            return self._compare_date(other) >= 0
-
-        raise NotImplementedError
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c >= 0
 
     def __gt__(self, other):
-        if isinstance(other, JalaliDate):
-            return self._compare(other) > 0
-        elif isinstance(other, date):
-            return self._compare_date(other) > 0
-
-        raise NotImplementedError
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c > 0
 
     def __add__(self, other):
         "Add a date to a timedelta."
-        if isinstance(other, timedelta):
-            o = self.toordinal() + other.days
+        if not isinstance(other, timedelta):
+            return NotImplemented
 
-            if 0 < o <= _MAXORDINAL:
-                return JalaliDate.fromordinal(o)
+        o = self.toordinal() + other.days
+        if 0 < o <= _MAXORDINAL:
+            return type(self).fromordinal(o)
 
-            raise OverflowError("result out of range")
-
-        raise NotImplementedError
+        raise OverflowError("result out of range")
 
     __radd__ = __add__
 
@@ -1093,126 +1126,179 @@ class JalaliDate:
         if isinstance(other, timedelta):
             return self + timedelta(-other.days)
 
-        if isinstance(other, JalaliDate):
-            days1 = self.toordinal()
-            days2 = other.toordinal()
+        if isinstance(other, JalaliDate) and not isinstance(other, JalaliDateTime):
+            return timedelta(self.toordinal() - other.toordinal())
 
-            return timedelta(days1 - days2)
+        if isinstance(other, date) and not isinstance(other, dt):
+            return timedelta(self.toordinal() - (other.toordinal() - _EPOCH_ORDINAL))
 
-        if isinstance(other, date):
-            days1 = self.toordinal()
-            y, m, d = _jalali_from_days(other.toordinal() - _EPOCH_ORDINAL)
-            days2 = _days_before_year(y) + _DAYS_BEFORE_MONTH[m] + d
-
-            return timedelta(days1 - days2)
-
-        raise NotImplementedError
+        return NotImplemented
 
     @classmethod
-    def strptime(cls, data_string, fmt, locale="en"):
+    def strptime(cls, data_string: str, fmt: str, locale: str = "en"):
+        """Parse a Jalali date using English or Persian names and digits."""
+        fields = cls._strptime_fields(data_string, fmt, locale, date_only=True)
+        year, month, day = cls._strptime_date_fields(fields)
+        return cls(year, month, day, locale=locale)
+
+    @classmethod
+    def _strptime_fields(cls, data_string, fmt, locale, *, date_only):
+        for index, arg in enumerate((data_string, fmt), 1):
+            if not isinstance(arg, str):
+                raise TypeError(f"strptime() argument {index} must be str, not {type(arg).__name__}")
+
         if locale not in _LOCALES:
             raise ValueError("locale must be 'en' or 'fa'")
 
         if locale == "fa":
             data_string = digits.fa_to_en(data_string)
 
-        month_names_list = MONTH_NAMES_EN[1:] if locale == "en" else MONTH_NAMES_FA[1:]
-        month_names_abbr_list = MONTH_NAMES_ABBR_EN[1:] if locale == "en" else MONTH_NAMES_ABBR_FA[1:]
-        weekday_names_list = WEEKDAY_NAMES_EN if locale == "en" else WEEKDAY_NAMES_FA
-        weekday_names_abbr_list = WEEKDAY_NAMES_ABBR_EN if locale == "en" else WEEKDAY_NAMES_ABBR_FA
-
-        directives_regex_pattern = {
+        month_names = MONTH_NAMES_EN if locale == "en" else MONTH_NAMES_FA
+        month_abbr = MONTH_NAMES_ABBR_EN if locale == "en" else MONTH_NAMES_ABBR_FA
+        weekday_names = WEEKDAY_NAMES_EN if locale == "en" else WEEKDAY_NAMES_FA
+        weekday_abbr = WEEKDAY_NAMES_ABBR_EN if locale == "en" else WEEKDAY_NAMES_ABBR_FA
+        periods = ("AM", "PM") if locale == "en" else ("ق.ظ", "ب.ظ")
+        colon_offset = r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?"
+        basic_offset = r"(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d(?:\.\d{1,6})?)?"
+        day = r"(?:3[01]|[12]\d|0?[1-9]| [1-9])"
+        patterns = {
             "%Y": r"(?P<Y>\d{4})",
             "%y": r"(?P<y>\d{2})",
             "%m": r"(?P<m>1[0-2]|0?[1-9])",
-            "%d": r"(?P<d>\d{1,2})",
-            "%j": r"(?P<j>36[0-6]|3[0-5]\d|[1-2]\d\d|0[1-9]\d|00[1-9]|[1-9]\d|0[1-9]|[1-9])",
+            "%d": f"(?P<d>{day})",
+            "%e": f"(?P<e>{day})",
+            "%j": r"(?P<j>36[0-6]|3[0-5]\d|[12]\d\d|0[1-9]\d|00[1-9]|[1-9]\d|0?[1-9])",
             "%w": r"(?P<w>[0-6])",
-            "%U": r"(?P<U>5[0-3]|[0-4]\d|\d)",
-            "%W": r"(?P<W>5[0-3]|[0-4]\d|\d)",
-            "%b": cls._seqToRE(month_names_abbr_list, "b"),
-            "%B": cls._seqToRE(month_names_list, "B"),
-            "%a": cls._seqToRE(weekday_names_abbr_list, "a"),
-            "%A": cls._seqToRE(weekday_names_list, "A"),
+            "%U": r"(?P<U>5[0-4]|[0-4]\d|\d)",
+            "%W": r"(?P<W>5[0-4]|[0-4]\d|\d)",
+            "%G": r"(?P<G>\d{4})",
+            "%V": r"(?P<V>5[0-4]|[1-4]\d|0?[1-9])",
+            "%u": r"(?P<u>[1-7])",
+            "%b": cls._seqToRE(month_abbr[1:], "b"),
+            "%B": cls._seqToRE(month_names[1:], "B"),
+            "%a": cls._seqToRE(weekday_abbr, "a"),
+            "%A": cls._seqToRE(weekday_names, "A"),
+            "%H": r"(?P<H>2[0-3]|[01]\d|\d| \d)",
+            "%k": r"(?P<H>2[0-3]|[01]\d|\d| \d)",
+            "%I": r"(?P<I>1[0-2]|0?[1-9]| [1-9])",
+            "%l": r"(?P<I>1[0-2]|0?[1-9]| [1-9])",
+            "%p": cls._seqToRE(periods, "p"),
+            "%M": r"(?P<M>[0-5]\d|\d)",
+            "%S": r"(?P<S>6[01]|[0-5]\d|\d)",
+            "%f": r"(?P<f>\d{1,6})",
+            "%z": rf"(?P<z>[+-](?:{colon_offset}|{basic_offset})|(?-i:Z))?",
+            "%:z": rf"(?P<colon_z>[+-]{colon_offset}|(?-i:Z))?",
+            "%Z": r"(?P<Z>[A-Za-z_/\-]+)",
+            "%n": r"\s*",
+            "%t": r"\s*",
+            "%%": "%",
         }
+        aliases = {
+            "F": "%Y-%m-%d",
+            "D": "%m/%d/%y",
+            "T": "%H:%M:%S",
+            "R": "%H:%M",
+            "r": "%I:%M:%S %p",
+            "x": "%Y/%m/%d",
+            "X": "%H:%M:%S",
+            "c": "%a %b %d %Y" if date_only else "%A %d %B %Y %H:%M:%S",
+        }
+        original_fmt = fmt
+        fmt = _STRFTIME_DIRECTIVE_RE.sub(lambda m: aliases.get(m[1], m[0]), fmt)
+        pattern = []
+        for token in re.findall(r"%:z|%.|%|[^%]+", fmt, re.DOTALL):
+            if token.startswith("%"):
+                if len(token) == 1:
+                    raise ValueError(f"stray % in format {original_fmt!r}")
+                if token not in patterns:
+                    raise ValueError(f"{token[1:]!r} is a bad directive in format {original_fmt!r}")
+                pattern.append(patterns[token])
+            else:
+                # As in CPython, any run of whitespace matches one or more whitespace characters.
+                pattern.append(r"\s+".join(re.escape(part) for part in re.split(r"\s+", token)))
 
-        fmt = utils.replace(
-            fmt,
-            {
-                "%x": "%Y/%m/%d",
-                "%c": "%a %b %d %Y",
-            },
-        )
+        regex = re.compile("".join(pattern), re.IGNORECASE)
+        if not {"Y", "y", "G"}.intersection(regex.groupindex):
+            if "d" in regex.groupindex:
+                raise ValueError("Day of month directive '%d' requires a year")
+            if "e" in regex.groupindex:
+                warnings.warn(
+                    "Parsing a day of month without a year with %e is deprecated", DeprecationWarning, stacklevel=3
+                )
 
-        data_string_regex = utils.replace(fmt, directives_regex_pattern)
-        full_pattern = f"^{data_string_regex}$"
+        match = regex.fullmatch(data_string)
+        if match is None:
+            raise ValueError(f"time data {data_string!r} does not match format {original_fmt!r}")
 
-        match = re.match(full_pattern, data_string, re.IGNORECASE)
-        if not match:
-            raise ValueError(f"Date string '{data_string}' does not match format '{fmt}'")
+        fields = {}
+        for key, value in match.groupdict().items():
+            if value is None:
+                continue
+            if key == "y":
+                yy = int(value)
+                fields["Y"] = 1300 + yy if yy > 70 else 1400 + yy
+            elif key in ("b", "B"):
+                names = month_abbr if key == "b" else month_names
+                fields["m"] = names.index(value.capitalize() if locale == "en" else value)
+            elif key in ("a", "A"):
+                names = weekday_abbr if key == "a" else weekday_names
+                fields["w"] = [name.casefold() for name in names].index(value.casefold())
+            elif key == "u":
+                fields["w"] = int(value) - 1
+            elif key == "p":
+                fields["pm"] = value.casefold() == periods[1].casefold()
+            elif key == "f":
+                fields["f"] = int(value.ljust(6, "0"))
+            elif key in ("z", "colon_z"):
+                fields["z"] = value
+            elif key == "Z":
+                fields["Z"] = value
+            else:
+                fields[key] = int(value)
+        return fields
 
-        directives = match.groupdict()
+    @classmethod
+    def _strptime_date_fields(cls, fields):
+        weekday = fields.get("w")
+        # Same ambiguity rules and messages as CPython's _strptime.
+        if "G" in fields:
+            if "j" in fields:
+                raise ValueError(
+                    "Day of the year directive '%j' is not compatible with ISO year directive '%G'. Use '%Y' instead."
+                )
+            if "V" not in fields or weekday is None:
+                raise ValueError(
+                    "ISO year directive '%G' must be used with the ISO week directive '%V' "
+                    "and a weekday directive ('%A', '%a', '%w', or '%u')."
+                )
+            result = JalaliDate.fromisocalendar(fields["G"], fields["V"], weekday + 1)
+            return result.year, result.month, result.day
+        if "V" in fields:
+            if "Y" not in fields or weekday is None:
+                raise ValueError(
+                    "ISO week directive '%V' must be used with the ISO year directive '%G' "
+                    "and a weekday directive ('%A', '%a', '%w', or '%u')."
+                )
+            raise ValueError(
+                "ISO week directive '%V' is incompatible with the year directive '%Y'. Use the ISO year '%G' instead."
+            )
 
-        parsed_components = {}
-        for k, v in directives.items():
-            if v is not None:
-                if k not in ["a", "A", "b", "B"] and v.isdigit():
-                    parsed_components[k] = int(v)
-                else:
-                    parsed_components[k] = v
-
-        year = parsed_components.get("Y")
-        yy = parsed_components.get("y")
-
-        if year is None and yy is not None:
-            # Heuristic: yy > 70 => 13yy, else 14yy (current era is ~140x).
-            year = (1300 + yy) if yy > (2070 - 2000) else (1400 + yy)
-        elif year is None:
-            raise ValueError("Year information is missing from the date string or format.")
-
-        month = parsed_components.get("m")
-        month_name_abbr = parsed_components.get("b")
-        month_name_full = parsed_components.get("B")
-
-        if month is None and month_name_abbr is not None:
-            normalized_month_abbr = month_name_abbr.capitalize() if locale == "en" else month_name_abbr
-            month = month_names_abbr_list.index(normalized_month_abbr) + 1
-        elif month is None and month_name_full is not None:
-            normalized_month_full = month_name_full.capitalize() if locale == "en" else month_name_full
-            month = month_names_list.index(normalized_month_full) + 1
-
-        day = parsed_components.get("d")
-
-        # Derive the date from %j, or from %U/%W combined with %w, mirroring
-        # CPython's strptime: an explicit or derived day of year takes
-        # precedence over parsed month/day values.
-        day_of_year = parsed_components.get("j")
-        week_of_year = parsed_components.get("U", parsed_components.get("W"))
-        weekday_num = parsed_components.get("w")
-
-        if day_of_year is None and week_of_year is not None and weekday_num is not None:
-            day_of_year = (week_of_year - 1) * 7 + weekday_num + 1 - JalaliDate(year, 1, 1).weekday()
-
+        year = fields.get("Y", 1)
+        day_of_year = fields.get("j")
+        week = fields.get("U", fields.get("W"))
+        if day_of_year is None and week is not None and weekday is not None:
+            day_of_year = (week - 1) * 7 + weekday + 1 - JalaliDate(year, 1, 1).weekday()
+            if day_of_year <= 0:
+                # A week-0 weekday before 1 Farvardin falls in the previous year.
+                year -= 1
+                day_of_year += 365 + cls.is_leap(year)
         if day_of_year is not None:
-            days_in_year = 366 if cls.is_leap(year) else 365
-            if not 1 <= day_of_year <= days_in_year:
+            if not 1 <= day_of_year <= 365 + cls.is_leap(year):
                 raise ValueError(f"Day of year {day_of_year} is out of range for year {year}")
+            result = JalaliDate.fromordinal(_days_before_year(year) + day_of_year)
+            return result.year, result.month, result.day
 
-            month = 1
-            while day_of_year > cls.days_in_month(month, year):
-                day_of_year -= cls.days_in_month(month, year)
-                month += 1
-            day = day_of_year
-
-        if month is None:
-            raise ValueError("Month information is missing from the date string or format.")
-
-        if day is None:
-            raise ValueError("Day information is missing from the date string or format.")
-
-        cls._check_date_fields(year, month, day, locale)
-
-        return cls(year, month, day, locale=locale)
+        return year, fields.get("m", 1), fields.get("d", fields.get("e", 1))
 
     @staticmethod
     def _seqToRE(to_convert, directive):
@@ -1290,7 +1376,7 @@ class JalaliDateTime(JalaliDate):
 
         super().__init__(year, month, day, locale)
         self._check_tzinfo_arg(tzinfo)
-        self._check_time_fields(hour, minute, second, microsecond, fold)
+        hour, minute, second, microsecond, fold = self._check_time_fields(hour, minute, second, microsecond, fold)
 
         self._hour = hour
         self._minute = minute
@@ -1301,23 +1387,29 @@ class JalaliDateTime(JalaliDate):
 
     @staticmethod
     def _check_time_fields(hour, minute, second, microsecond, fold=0):
-        if not isinstance(hour, int):
-            raise TypeError("int expected")
+        """Validate time fields like datetime.datetime and return them as plain ints."""
+        hour = operator.index(hour)
+        minute = operator.index(minute)
+        second = operator.index(second)
+        microsecond = operator.index(microsecond)
+        fold = operator.index(fold)
 
         if not 0 <= hour <= 23:
-            raise ValueError("hour must be in 0..23", hour)
+            raise ValueError(f"hour must be in 0..23, not {hour}")
 
         if not 0 <= minute <= 59:
-            raise ValueError("minute must be in 0..59", minute)
+            raise ValueError(f"minute must be in 0..59, not {minute}")
 
         if not 0 <= second <= 59:
-            raise ValueError("second must be in 0..59", second)
+            raise ValueError(f"second must be in 0..59, not {second}")
 
         if not 0 <= microsecond <= 999999:
-            raise ValueError("microsecond must be in 0..999999", microsecond)
+            raise ValueError(f"microsecond must be in 0..999999, not {microsecond}")
 
         if fold not in (0, 1):
-            raise ValueError("fold must be either 0 or 1", fold)
+            raise ValueError(f"fold must be either 0 or 1, not {fold}")
+
+        return hour, minute, second, microsecond, fold
 
     @property
     def hour(self) -> int:
@@ -1381,8 +1473,9 @@ class JalaliDateTime(JalaliDate):
         return self._fold
 
     @classmethod
-    def fromtimestamp(cls, t, tz=None):
-        return cls(dt.fromtimestamp(t, tz))
+    def fromtimestamp(cls, t: _Timestamp, tz=None):
+        """Return the Jalali datetime for a real-valued POSIX timestamp."""
+        return cls(dt.fromtimestamp(_timestamp_value(t), tz))
 
     @classmethod
     def utcfromtimestamp(cls, t):
@@ -1392,7 +1485,8 @@ class JalaliDateTime(JalaliDate):
             DeprecationWarning,
             stacklevel=2,
         )
-        return cls(dt.fromtimestamp(t, tz=timezone.utc))
+        # Like datetime.utcfromtimestamp(), the result is naive UTC.
+        return cls.fromtimestamp(t, tz=timezone.utc).replace(tzinfo=None)
 
     def date(self):
         return JalaliDate(self.year, self.month, self.day).to_gregorian()
@@ -1454,11 +1548,7 @@ class JalaliDateTime(JalaliDate):
         if fold is None:
             fold = self.fold
 
-        self._check_date_fields(year, month, day, locale)
-        self._check_time_fields(hour, minute, second, microsecond, fold)
-        self._check_tzinfo_arg(tzinfo)
-
-        return JalaliDateTime(year, month, day, hour, minute, second, microsecond, tzinfo, locale, fold=fold)
+        return type(self)(year, month, day, hour, minute, second, microsecond, tzinfo, locale, fold=fold)
 
     @classmethod
     def now(cls, tz=None):
@@ -1476,7 +1566,8 @@ class JalaliDateTime(JalaliDate):
             DeprecationWarning,
             stacklevel=2,
         )
-        return cls(dt.now(tz=timezone.utc))
+        # Like datetime.utcnow(), the result is naive UTC.
+        return cls(dt.now(tz=timezone.utc).replace(tzinfo=None))
 
     @classmethod
     def fromisoformat(cls, date_string: str):
@@ -1484,28 +1575,25 @@ class JalaliDateTime(JalaliDate):
         if not isinstance(date_string, str):
             raise TypeError("fromisoformat: argument must be str")
 
-        date_string = digits.fa_to_en(date_string)
-
         if len(date_string) < 7:
             raise ValueError(f"Invalid isoformat string: {date_string!r}")
 
+        normalized = digits.fa_to_en(date_string)
         try:
-            separator_location = cls._find_isoformat_datetime_separator(date_string)
-            dstr = date_string[0:separator_location]
-            tstr = date_string[(separator_location + 1) :]
-
-            date_components = cls._parse_isoformat_date(dstr)
-        except ValueError:
+            separator = cls._find_isoformat_datetime_separator(normalized)
+            date_components = cls._parse_isoformat_date(normalized[:separator])
+            time_components = [0, 0, 0, 0, None]
+            if separator < len(normalized):
+                time_components = cls._parse_isoformat_time(normalized[separator + 1 :])
+        except _IsoFormatError:
             raise ValueError(f"Invalid isoformat string: {date_string!r}") from None
 
-        if tstr:
-            try:
-                time_components = cls._parse_isoformat_time(tstr)
-            except ValueError:
-                raise ValueError(f"Invalid isoformat string: {date_string!r}") from None
-        else:
-            time_components = [0, 0, 0, 0, None]
-
+        if time_components[0] == 24:
+            if any(time_components[1:4]):
+                raise ValueError("minute, second, and microsecond must be 0 when hour is 24")
+            ordinal = JalaliDate(*date_components).toordinal()
+            date_components = list(_jalali_from_days(ordinal + 1))
+            time_components[0] = 0
         return cls(*(date_components + time_components))
 
     @classmethod
@@ -1523,7 +1611,7 @@ class JalaliDateTime(JalaliDate):
             if dtstr[5] == week_indicator:
                 if len_dtstr > 8 and dtstr[8] == date_separator:
                     if len_dtstr == 9:
-                        raise ValueError("Invalid ISO string")
+                        raise _IsoFormatError("Invalid ISO string")
                     if len_dtstr > 10 and _is_ascii_digit(dtstr[10]):
                         # This is as far as we need to resolve the ambiguity for
                         # the moment - if we have YYYY-Www-##, the separator is
@@ -1565,105 +1653,40 @@ class JalaliDateTime(JalaliDate):
 
     @classmethod
     def _parse_isoformat_time(cls, tstr: str):
-        # Format supported is HH[:MM[:SS[.fff[fff]]]][+HH:MM[:SS[.ffffff]]]
-        len_str = len(tstr)
-        if len_str < 2:
-            raise ValueError("Isoformat time too short")
+        zone = re.search(r"[+Z-]", tstr)
+        if zone is None:
+            return [*cls._parse_hh_mm_ss_ff(tstr), None]
 
-        # This is equivalent to re.search('[+-Z]', tstr), but faster
-        tz_pos = tstr.find("-") + 1 or tstr.find("+") + 1 or tstr.find("Z") + 1
-        timestr = tstr[: tz_pos - 1] if tz_pos > 0 else tstr
-
-        time_comps = cls._parse_hh_mm_ss_ff(timestr)
-
-        tzi = None
-        if tz_pos == len_str and tstr[-1] == "Z":
-            tzi = timezone.utc
-        elif tz_pos > 0:
-            tzstr = tstr[tz_pos:]
-
-            # Valid time zone strings are:
-            # HH                  len: 2
-            # HHMM                len: 4
-            # HH:MM               len: 5
-            # HHMMSS              len: 6
-            # HHMMSS.f+           len: 7+
-            # HH:MM:SS            len: 8
-            # HH:MM:SS.f+         len: 10+
-
-            if len(tzstr) in (0, 1, 3):
-                raise ValueError("Malformed time zone string")
-
-            tz_comps = cls._parse_hh_mm_ss_ff(tzstr)
-
-            if all(x == 0 for x in tz_comps):
-                tzi = timezone.utc
-            else:
-                tzsign = -1 if tstr[tz_pos - 1] == "-" else 1
-
-                td = timedelta(hours=tz_comps[0], minutes=tz_comps[1], seconds=tz_comps[2], microseconds=tz_comps[3])
-
-                tzi = timezone(tzsign * td)
-
-        time_comps.append(tzi)
-
-        return time_comps
+        parts = cls._parse_hh_mm_ss_ff(tstr[: zone.start()])
+        return [*parts, cls._parse_offset(tstr[zone.start() :])]
 
     @classmethod
-    def _parse_hh_mm_ss_ff(cls, tstr: str):
-        # Parses things of the form HH[:?MM[:?SS[{.,}fff[fff]]]]
-        len_str = len(tstr)
+    def _parse_offset(cls, value: str) -> timezone:
+        if value == "Z":
+            return timezone.utc
+        if value[0] not in "+-":
+            raise _IsoFormatError("Invalid UTC offset")
+        hour, minute, second, microsecond = cls._parse_hh_mm_ss_ff(value[1:])
+        cls._check_time_fields(hour, minute, second, microsecond)
+        offset = timedelta(hours=hour, minutes=minute, seconds=second, microseconds=microsecond)
+        return timezone(-offset if value[0] == "-" else offset)
 
-        time_comps = [0, 0, 0, 0]
-        pos = 0
-        for comp in range(0, 3):
-            if (len_str - pos) < 2:
-                raise ValueError("Incomplete time component")
-
-            time_comps[comp] = int(tstr[pos : pos + 2])
-
-            pos += 2
-            next_char = tstr[pos : pos + 1]
-
-            if comp == 0:
-                has_sep = next_char == ":"
-
-            if not next_char or comp >= 2:
-                break
-
-            if has_sep and next_char != ":":
-                raise ValueError("Invalid time separator: %c" % next_char)
-
-            pos += has_sep
-
-        if pos < len_str:
-            if tstr[pos] not in ".,":
-                raise ValueError("Invalid microsecond component")
-            else:
-                pos += 1
-
-                len_remainder = len_str - pos
-
-                if len_remainder >= 6:
-                    to_parse = 6
-                else:
-                    to_parse = len_remainder
-
-                time_comps[3] = int(tstr[pos : (pos + to_parse)])
-                if to_parse < 6:
-                    time_comps[3] *= _FRACTION_CORRECTION[to_parse - 1]
-                if len_remainder > to_parse and not all(map(_is_ascii_digit, tstr[(pos + to_parse) :])):
-                    raise ValueError("Non-digit values in unparsed fraction")
-
-        return time_comps
+    @staticmethod
+    def _parse_hh_mm_ss_ff(tstr: str):
+        match = _ISO_TIME.fullmatch(tstr)
+        if match is None:
+            raise _IsoFormatError("Invalid ISO time")
+        fraction = (match["fraction"] or "")[:6].ljust(6, "0")
+        return [int(match["hour"]), int(match["minute"] or 0), int(match["second"] or 0), int(fraction)]
 
     @staticmethod
     def _check_tzinfo_arg(tz):
         if tz is not None and not isinstance(tz, tzinfo):
-            raise TypeError("tzinfo argument must be None or of a tzinfo subclass")
+            raise TypeError(f"tzinfo argument must be None or of a tzinfo subclass, not type {type(tz).__name__!r}")
 
     @classmethod
-    def combine(cls, jdate, time_v):
+    def combine(cls, jdate, time_v, tzinfo=_INHERIT_TZ):
+        """Combine a Jalali date and a time, optionally overriding its time zone."""
         if not isinstance(jdate, JalaliDate):
             raise TypeError("date argument must be a JalaliDate instance")
 
@@ -1678,7 +1701,7 @@ class JalaliDateTime(JalaliDate):
             time_v.minute,
             time_v.second,
             time_v.microsecond,
-            time_v.tzinfo,
+            time_v.tzinfo if tzinfo is _INHERIT_TZ else tzinfo,
             fold=time_v.fold,
         )
 
@@ -1720,7 +1743,7 @@ class JalaliDateTime(JalaliDate):
         >>> print(jdt_new_tz)
         JalaliDateTime(1400, 1, 1, 17, 30, 45, tzinfo=datetime.timezone(datetime.timedelta(seconds=18000)))
         """
-        return JalaliDateTime(self.to_gregorian().astimezone(tz))
+        return type(self)(self.to_gregorian().astimezone(tz))
 
     def ctime(self):
         month_names = MONTH_NAMES_EN if self.locale == "en" else MONTH_NAMES_FA
@@ -1742,26 +1765,18 @@ class JalaliDateTime(JalaliDate):
         return c
 
     def isoformat(self, sep="T", timespec="auto") -> str:
-        s = "%04d-%02d-%02d%c" % (self.year, self.month, self.day, sep) + self._format_time(timespec)
-
-        off = self.utcoffset()
-        if off is not None:
-            if off.days < 0:
-                sign = "-"
-                off = -off
-            else:
-                sign = "+"
-            # utcoffset() is validated to be a whole number of minutes
-            off_seconds = off.days * 86400 + off.seconds
-            hh, mm = divmod(off_seconds, 3600)
-            assert not mm % 60, "whole minute"
-            mm //= 60
-            s += "%s%02d:%02d" % (sign, hh, mm)
-        return s
+        if not isinstance(sep, str) or len(sep) != 1:
+            raise TypeError("sep must be a single character")
+        return f"{self.year:04}-{self.month:02}-{self.day:02}{sep}{self._format_time(timespec)}" + _format_offset(
+            self.utcoffset(), ":"
+        )
 
     def _format_time(self, timespec):
         # Mirrors the timespec handling of datetime.datetime.isoformat()
         # (Python 3.6+).
+        if not isinstance(timespec, str):
+            raise TypeError(f"isoformat() argument 'timespec' must be str, not {type(timespec).__name__}")
+
         if timespec == "auto":
             timespec = "microseconds" if self._microsecond else "seconds"
 
@@ -1790,13 +1805,9 @@ class JalaliDateTime(JalaliDate):
         if self._tzinfo is None:
             return None
 
-        # to_gregorian() always attaches self._tzinfo, so g is aware here
-        g = self.to_gregorian()
-        try:
-            offset = self._tzinfo.utcoffset(g)
-        except Exception:
-            offset = self._tzinfo.utcoffset(None)
-
+        # tzinfo methods receive the equivalent Gregorian datetime, which
+        # carries the same tzinfo and fold.
+        offset = self._tzinfo.utcoffset(self.to_gregorian())
         self.check_utc_offset("utcoffset", offset)
         return offset
 
@@ -1804,35 +1815,21 @@ class JalaliDateTime(JalaliDate):
         if self._tzinfo is None:
             return None
 
-        g = self.to_gregorian()
-        try:
-            name = self._tzinfo.tzname(g)
-        except Exception:
-            name = self._tzinfo.tzname(None)
-
+        name = self._tzinfo.tzname(self.to_gregorian())
         if name is not None and not isinstance(name, str):
             raise TypeError("tzinfo.tzname() must return None or string, not '%s'" % type(name))
 
         return name
 
     def dst(self):
-        """Return DST offset as timedelta or None.
+        """Return the DST adjustment as returned by tzinfo.dst(), or None for a naive datetime.
 
-        For stdlib fixed-offset timezones (datetime.timezone, including UTC) this must be timedelta(0).
+        As with datetime.datetime, fixed-offset datetime.timezone instances return None.
         """
         if self._tzinfo is None:
             return None
 
-        # datetime.timezone instances (including timezone.utc) never have DST
-        if self._tzinfo is timezone.utc or isinstance(self._tzinfo, type(timezone.utc)):
-            return timedelta(0)
-
-        g = self.to_gregorian()
-        try:
-            offset = self._tzinfo.dst(g)
-        except Exception:
-            offset = self._tzinfo.dst(None)
-
+        offset = self._tzinfo.dst(self.to_gregorian())
         self.check_utc_offset("dst", offset)
         return offset
 
@@ -1846,13 +1843,9 @@ class JalaliDateTime(JalaliDate):
         if not isinstance(offset, timedelta):
             raise TypeError("tzinfo.%s() must return None " "or timedelta, not '%s'" % (name, type(offset)))
 
-        if offset % timedelta(minutes=1) or offset.microseconds:
-            raise ValueError("tzinfo.%s() must return a whole number " "of minutes, got %s" % (name, offset))
-
         if not -timedelta(1) < offset < timedelta(1):
             raise ValueError(
-                "%s()=%s, must be must be strictly between"
-                " -timedelta(hours=24) and timedelta(hours=24)" % (name, offset)
+                "%s()=%s, must be strictly between" " -timedelta(hours=24) and timedelta(hours=24)" % (name, offset)
             )
 
     @classmethod
@@ -1953,134 +1946,28 @@ class JalaliDateTime(JalaliDate):
         )
 
     @classmethod
-    def strptime(cls, data_string, fmt, locale="en"):
-        if locale not in _LOCALES:
-            raise ValueError("locale must be 'en' or 'fa'")
+    def strptime(cls, data_string: str, fmt: str, locale: str = "en"):
+        """Parse a Jalali datetime using English or Persian names and digits."""
+        fields = cls._strptime_fields(data_string, fmt, locale, date_only=False)
+        year, month, day = cls._strptime_date_fields(fields)
+        hour = fields.get("H", 0)
+        # As in CPython, %p only affects %I; on its own it is ignored.
+        if "I" in fields:
+            hour = fields["I"] % 12 + (12 if fields.get("pm") else 0)
 
-        if locale == "fa":
-            data_string = digits.fa_to_en(data_string)
+        tz: Optional[tzinfo] = None
+        if "z" in fields:
+            tz = cls._parse_offset(fields["z"])
+            if "Z" in fields:
+                # CPython names the fixed offset after %Z when both are given.
+                tz = timezone(tz.utcoffset(None), fields["Z"])
+        elif "Z" in fields:
+            try:
+                tz = ZoneInfo(fields["Z"])
+            except (KeyError, ValueError):
+                raise ValueError(f"Unknown time zone name: {fields['Z']}") from None
 
-        month_names = MONTH_NAMES_EN[1:] if locale == "en" else MONTH_NAMES_FA[1:]
-        month_names_abbr = MONTH_NAMES_ABBR_EN[1:] if locale == "en" else MONTH_NAMES_ABBR_FA[1:]
-        weekday_names = WEEKDAY_NAMES_EN if locale == "en" else WEEKDAY_NAMES_FA
-        weekday_names_abbr = WEEKDAY_NAMES_ABBR_EN if locale == "en" else WEEKDAY_NAMES_ABBR_FA
-        periods = ["AM", "PM"] if locale == "en" else ["ق.ظ", "ب.ظ"]
-
-        """
-        these patterns are derived from python official documentation on strftime and strptime behavior:
-        link: https://docs.python.org/3/library/datetime.html#strftime-and-strptime-behavior
-        look for the table under "strftime() and strptime() Format Codes" section.
-        """
-        directives_regex_pattern = {
-            "%Y": r"(?P<Y>\d{4})",
-            "%m": r"(?P<m>1[0-2]|0[1-9]|[1-9])",
-            "%d": r"(?P<d>3[0-1]|[1-2]\d|0[1-9]|[1-9]| [1-9])",
-            "%j": r"(?P<j>36[0-6]|3[0-5]\d|[1-2]\d\d|0[1-9]\d|00[1-9]|[1-9]\d|0[1-9]|[1-9])",
-            "%w": r"(?P<w>[0-6])",
-            "%U": r"(?P<U>5[0-3]|[0-4]\d|\d)",
-            "%W": r"(?P<W>5[0-3]|[0-4]\d|\d)",
-            "%a": cls._seqToRE(weekday_names_abbr, "a"),
-            "%A": cls._seqToRE(weekday_names, "A"),
-            "%b": cls._seqToRE(month_names_abbr, "b"),
-            "%B": cls._seqToRE(month_names, "B"),
-            "%H": r"(?P<H>2[0-3]|[0-1]\d|\d)",
-            "%I": r"(?P<I>1[0-2]|0[1-9]|[1-9])",
-            "%p": cls._seqToRE(periods, "p"),
-            "%M": r"(?P<M>[0-5]\d|\d)",
-            "%S": r"(?P<S>6[0-1]|[0-5]\d|\d)",
-            "%f": r"(?P<f>\d{1,6})",
-            "%z": (
-                r"(?P<z>[-+](?P<zH>2[0-3]|[0-1]\d)"
-                r"(?:[:]?)(?P<zM>[0-5]\d)"
-                r"(?:[:]?(?P<zS>[0-5]\d))?"
-                r"(?:\.(?P<zf>\d{1,6}))?)"
-            ),
-            "%Z": r"(?P<Z>[A-Za-z_/\-]+)",
-        }
-
-        fmt = utils.replace(
-            fmt,
-            {
-                "%c": "%A %d %B %Y %H:%M:%S",
-                "%x": "%Y/%m/%d",
-                "%X": "%H:%M:%S",
-            },
-        )
-
-        data_string_regex = utils.replace(fmt, directives_regex_pattern)
-        full_pattern = f"^{data_string_regex}$"
-
-        if re.match(full_pattern, data_string, re.IGNORECASE):
-            directives = re.search(data_string_regex, data_string, re.IGNORECASE).groupdict()
-
-            directives = {k: int(v) if v.isdigit() else v for k, v in directives.items() if v}
-
-            if ("b" in directives.keys() or "B" in directives.keys()) and "m" not in directives.keys():
-                name, is_abbr = (
-                    (directives.pop("b"), True) if "b" in directives.keys() else (directives.pop("B"), False)
-                )
-                directives["m"] = (month_names_abbr.index(name) if is_abbr else month_names.index(name)) + 1
-
-            if "p" in directives.keys():
-                if "I" in directives.keys():
-                    directives["H"] = directives.pop("I") + (0 if directives["p"].upper() == periods[0] else 12)
-                else:
-                    raise ValueError("using %p requires to use %I (12 hour format) as well")
-
-            tz = None
-            if "z" in directives.keys():
-                sign = 1 if directives["z"][0] == "+" else -1
-                delta = timedelta(
-                    hours=sign * directives["zH"],
-                    minutes=sign * directives["zM"],
-                    seconds=sign * directives.get("zS", 0),
-                    microseconds=sign * directives.get("zf", 0),
-                )
-                tz = timezone(delta)
-            elif "Z" in directives.keys():
-                try:
-                    tz = ZoneInfo(directives.get("Z"))
-                except Exception:
-                    raise ValueError(f"Unknown time zone name: {directives.get('Z')}")
-
-            # derive month/day from %j, or from %U/%W combined with %w,
-            # mirroring CPython's strptime precedence
-            year = directives.get("Y", 1)
-            day_of_year = directives.get("j")
-            week_of_year = directives.get("U", directives.get("W"))
-            weekday_num = directives.get("w")
-
-            if day_of_year is None and week_of_year is not None and weekday_num is not None:
-                day_of_year = (week_of_year - 1) * 7 + weekday_num + 1 - JalaliDate(year, 1, 1).weekday()
-
-            if day_of_year is not None:
-                days_in_year = 366 if cls.is_leap(year) else 365
-                if not 1 <= day_of_year <= days_in_year:
-                    raise ValueError(f"Day of year {day_of_year} is out of range for year {year}")
-
-                month = 1
-                while day_of_year > cls.days_in_month(month, year):
-                    day_of_year -= cls.days_in_month(month, year)
-                    month += 1
-
-                directives["m"] = month
-                directives["d"] = day_of_year
-
-            cls_attrs = {
-                "year": directives.get("Y", 1),
-                "month": directives.get("m", 1),
-                "day": directives.get("d", 1),
-                "hour": directives.get("H", 0),
-                "minute": directives.get("M", 0),
-                "second": directives.get("S", 0),
-                "microsecond": directives.get("f", 0),
-                "tzinfo": tz,
-                "locale": locale,
-            }
-
-            return cls(**cls_attrs)
-        else:
-            raise ValueError("data string and format are not matched")
+        return cls(year, month, day, hour, fields.get("M", 0), fields.get("S", 0), fields.get("f", 0), tz, locale)
 
     def __repr__(self):
         """Convert to formal string, for repr()."""
@@ -2101,7 +1988,7 @@ class JalaliDateTime(JalaliDate):
             del d_datetime[-1]
 
         s = ", ".join(map(str, d_datetime))
-        s = "{}({})".format("JalaliDateTime", s)
+        s = f"{type(self).__qualname__}({s})"
 
         if self._tzinfo is not None:
             assert s[-1:] == ")"
@@ -2115,63 +2002,6 @@ class JalaliDateTime(JalaliDate):
 
     def __str__(self):
         return self.isoformat(sep=" ")
-
-    def strftime(self, fmt: str, locale=None) -> str:
-        if locale is None or locale not in _LOCALES:
-            locale = self._locale
-
-        format_time = {
-            "%H": "%02d" % self._hour,
-            "%I": "%02d" % (self._hour if self._hour <= 12 else self._hour - 12),
-            "%p": "AM" if self._hour < 12 else "PM",
-            "%M": "%02d" % self._minute,
-            "%S": "%02d" % self._second,
-            "%f": "%06d" % self._microsecond,
-            "%X": "%02d:%02d:%02d" % (self._hour, self._minute, self._second),
-        }
-
-        # The Gregorian conversion and the UTC offset are only needed for the
-        # timezone directives; compute them lazily.
-        if "%:z" in fmt:
-            offset = self.utcoffset()
-            if offset is None:
-                colon_z = ""
-            else:
-                if offset.days < 0:
-                    sign = "-"
-                    offset = -offset
-                else:
-                    sign = "+"
-                hh, mm = divmod(offset // timedelta(minutes=1), 60)
-                colon_z = "%s%02d:%02d" % (sign, hh, mm)
-
-            format_time["%:z"] = colon_z
-
-        if "%z" in fmt or "%Z" in fmt:
-            if self._tzinfo is None:
-                # Naive datetimes always format %z and %Z as empty strings.
-                if "%z" in fmt:
-                    format_time["%z"] = ""
-
-                if "%Z" in fmt:
-                    format_time["%Z"] = ""
-            else:
-                datetime = self.to_gregorian()
-
-                if "%z" in fmt:
-                    format_time["%z"] = datetime.strftime("%z")
-
-                if "%Z" in fmt:
-                    format_time["%Z"] = self._tzinfo.tzname(datetime)
-
-        if "%c" in fmt:
-            fmt = utils.replace(fmt, {"%c": "%A %d %B %Y %X"})
-
-        result = utils.replace(fmt, format_time)
-
-        result = super().strftime(result, locale)
-
-        return result
 
     def __base_compare(self, other):
         assert isinstance(other, JalaliDateTime)
@@ -2248,7 +2078,7 @@ class JalaliDateTime(JalaliDate):
         if myoff is None or otoff is None:
             if allow_mixed:
                 return 2  # arbitrary non-zero value
-            raise TypeError("cannot compare naive and aware datetimes")
+            raise TypeError("can't compare offset-naive and offset-aware datetimes")
 
         diff = self - other  # this will take offsets into account
         if diff.days < 0:
@@ -2256,65 +2086,52 @@ class JalaliDateTime(JalaliDate):
 
         return diff and 1 or 0
 
+    def _coerce(self, other):
+        """Return `other` as a JalaliDateTime when it is a datetime of either calendar, else None."""
+        if isinstance(other, JalaliDateTime):
+            return other
+        if isinstance(other, dt):
+            return JalaliDateTime(other)
+        return None
+
+    def _compare_to(self, other, allow_mixed=False):
+        """Three-way compare like datetime.datetime; None means NotImplemented.
+
+        Dates (JalaliDate or datetime.date) never compare equal to a datetime
+        and raise TypeError when ordered against one.
+        """
+        coerced = self._coerce(other)
+        if coerced is not None:
+            return self._cmp(coerced, allow_mixed=allow_mixed)
+        if not isinstance(other, (JalaliDate, date)):
+            return None
+        if allow_mixed:
+            return 2  # arbitrary non-zero value: a date is never equal to a datetime
+        raise TypeError(f"can't compare '{type(self).__name__}' to '{type(other).__name__}'")
+
     def __eq__(self, other):
-        if isinstance(other, JalaliDateTime):
-            return self._cmp(other, allow_mixed=True) == 0
-        elif isinstance(other, dt):
-            return self._cmp(JalaliDateTime(other), allow_mixed=True) == 0
-
-        return False
-
-    def __ne__(self, other):
-        if isinstance(other, JalaliDateTime):
-            return self._cmp(other, allow_mixed=True) != 0
-        elif isinstance(other, dt):
-            return self._cmp(JalaliDateTime(other), allow_mixed=True) != 0
-
-        return True
+        c = self._compare_to(other, allow_mixed=True)
+        return NotImplemented if c is None else c == 0
 
     def __le__(self, other):
-        if isinstance(other, JalaliDateTime):
-            return self._cmp(other) <= 0
-        elif isinstance(other, dt):
-            return self._cmp(JalaliDateTime(other)) <= 0
-        elif not isinstance(other, (JalaliDate, date)):
-            raise NotImplementedError
-        else:
-            raise TypeError(f"can't compare '{type(self).__name__}' to '{type(other).__name__}'")
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c <= 0
 
     def __lt__(self, other):
-        if isinstance(other, JalaliDateTime):
-            return self._cmp(other) < 0
-        elif isinstance(other, dt):
-            return self._cmp(JalaliDateTime(other)) < 0
-        elif not isinstance(other, (JalaliDate, date)):
-            raise NotImplementedError
-        else:
-            raise TypeError(f"can't compare '{type(self).__name__}' to '{type(other).__name__}'")
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c < 0
 
     def __ge__(self, other):
-        if isinstance(other, JalaliDateTime):
-            return self._cmp(other) >= 0
-        elif isinstance(other, dt):
-            return self._cmp(JalaliDateTime(other)) >= 0
-        elif not isinstance(other, (JalaliDate, date)):
-            raise NotImplementedError
-        else:
-            raise TypeError(f"can't compare '{type(self).__name__}' to '{type(other).__name__}'")
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c >= 0
 
     def __gt__(self, other):
-        if isinstance(other, JalaliDateTime):
-            return self._cmp(other) > 0
-        elif isinstance(other, dt):
-            return self._cmp(JalaliDateTime(other)) > 0
-        elif not isinstance(other, (JalaliDate, date)):
-            raise NotImplementedError
-        else:
-            raise TypeError(f"can't compare '{type(self).__name__}' to '{type(other).__name__}'")
+        c = self._compare_to(other)
+        return NotImplemented if c is None else c > 0
 
     def __add__(self, other):
         if not isinstance(other, timedelta):
-            raise NotImplementedError
+            return NotImplemented
 
         delta = timedelta(
             self.toordinal(),
@@ -2327,38 +2144,41 @@ class JalaliDateTime(JalaliDate):
         hour, rem = divmod(delta.seconds, 3600)
         minute, second = divmod(rem, 60)
 
-        if 0 < delta.days <= _MAXORDINAL:
-            # Fast path: the resulting fields are all within their valid
-            # ranges, so the instance can be populated directly. As with
-            # JalaliDateTime.combine(), the result keeps this instance's
-            # tzinfo, uses the default locale, and resets fold to 0.
-            year, month, day = _jalali_from_days(delta.days)
-            result = object.__new__(JalaliDateTime)
-            result._year = year
-            result._month = month
-            result._day = day
-            result._locale = "en"
-            result._hashcode = -1
-            result._hour = hour
-            result._minute = minute
-            result._second = second
-            result._microsecond = delta.microseconds
-            result._tzinfo = self._tzinfo
-            result._fold = 0
-            return result
+        if not 0 < delta.days <= _MAXORDINAL:
+            raise OverflowError("result out of range")
 
-        raise OverflowError("result out of range")
+        year, month, day = _jalali_from_days(delta.days)
+        if type(self) is not JalaliDateTime:
+            # As in datetime.datetime, arithmetic preserves subclasses.
+            return type(self)(year, month, day, hour, minute, second, delta.microseconds, self._tzinfo)
+
+        # Fast path: the resulting fields are all within their valid
+        # ranges, so the instance can be populated directly. As with
+        # JalaliDateTime.combine(), the result keeps this instance's
+        # tzinfo, uses the default locale, and resets fold to 0.
+        result = object.__new__(JalaliDateTime)
+        result._year = year
+        result._month = month
+        result._day = day
+        result._locale = "en"
+        result._hashcode = -1
+        result._hour = hour
+        result._minute = minute
+        result._second = second
+        result._microsecond = delta.microseconds
+        result._tzinfo = self._tzinfo
+        result._fold = 0
+        return result
 
     __radd__ = __add__
 
     def __sub__(self, other):
-        if isinstance(other, dt):
-            other = JalaliDateTime(other)
+        if isinstance(other, timedelta):
+            return self + -other
 
-        if not isinstance(other, JalaliDateTime):
-            if isinstance(other, timedelta):
-                return self + -other
-            raise NotImplementedError
+        other = self._coerce(other)
+        if other is None:
+            return NotImplemented
 
         days1 = self.toordinal()
         days2 = other.toordinal()
@@ -2375,20 +2195,13 @@ class JalaliDateTime(JalaliDate):
             return base
 
         if myoff is None or otoff is None:
-            raise TypeError("cannot mix naive and timezone-aware time")
+            raise TypeError("can't subtract offset-naive and offset-aware datetimes")
 
         return base + otoff - myoff
 
-    def __hash__(self):
-        t = self.replace(fold=0) if self.fold else self
-        tzoff = t.utcoffset()
-
-        if tzoff is None:
-            return hash(t.__getstate__()[0])
-
-        days = t.toordinal()
-        seconds = t.hour * 3600 + t.minute * 60 + t.second
-        return hash(timedelta(days, seconds, t.microsecond) - tzoff)
+    # Defining __eq__ resets __hash__, so restore the inherited one, which
+    # hashes the equivalent Gregorian datetime (honoring fold and offset).
+    __hash__ = JalaliDate.__hash__
 
     def __getstate__(self):
         yhi, ylo = divmod(self._year, 256)

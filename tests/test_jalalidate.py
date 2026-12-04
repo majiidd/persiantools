@@ -41,6 +41,7 @@ _JALALI_GREGORIAN_CASES = [
     (1405, 4, 12, 2026, 7, 3),
     (1405, 4, 19, 2026, 7, 10),
     (1405, 5, 14, 2026, 8, 5),
+    (1405, 9, 13, 2026, 12, 4),
     (1416, 10, 30, 2038, 1, 19),
     (1500, 11, 11, 2122, 1, 31),
     # Esfand 29 (non-leap year end)
@@ -549,22 +550,22 @@ class TestJalaliDate(TestCase):
         self.assertFalse(JalaliDate(1367, 2, 14) == "")
         self.assertTrue(JalaliDate(1367, 2, 14) != 5)
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDate(1367, 2, 14) < "string"
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDate(1367, 2, 14) <= 0.5
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDate(1367, 2, 14) > True
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDate(1367, 2, 14) >= [1367, 2, 14]
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDate(1367, 2, 14) + b"A"
 
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError):
             assert JalaliDate(1367, 2, 14) - {1, 2}
 
     def test_arithmetic_operations(self):
@@ -929,8 +930,10 @@ class TestJalaliDate(TestCase):
             JalaliDate.strptime("-01-01", "%Y-%m-%d")
         with self.assertRaises(ValueError, msg="Year directive missing from format"):
             JalaliDate.strptime("05-10", "%m-%d")
-        with self.assertRaises(ValueError, msg="Day directive missing from format"):
-            JalaliDate.strptime("1400-01", "%Y-%m")
+        # As with date.strptime(), missing fields default to 1
+        self.assertEqual(JalaliDate.strptime("1400-02", "%Y-%m"), JalaliDate(1400, 2, 1))
+        self.assertEqual(JalaliDate.strptime("02", "%m"), JalaliDate(1, 2, 1))
+        self.assertEqual(JalaliDate.strptime("12:30", "%H:%M"), JalaliDate(1, 1, 1))
         with self.assertRaises(ValueError):
             JalaliDate.strptime("1402-12-30", "%Y-%m-%d")
         with self.assertRaises(ValueError):
@@ -1097,12 +1100,12 @@ class TestJalaliDate(TestCase):
         # week 1 of 1403 starts on Chaharshanbeh (weekday 4)
         self.assertEqual(JalaliDate.strptime("1403 1 4", "%Y %W %w"), JalaliDate(1403, 1, 1))
 
-        with pytest.raises(ValueError):
-            JalaliDate.strptime("1403 1 0", "%Y %W %w")  # week 1 has no Shanbeh
+        # As in CPython, a weekday of week 1 before 1 Farvardin falls in the previous year
+        self.assertEqual(JalaliDate.strptime("1403 1 0", "%Y %W %w"), JalaliDate(1402, 12, 26))
+        self.assertEqual(JalaliDate.strptime("1403 0 6", "%Y %W %w"), JalaliDate(1402, 12, 25))
 
-        # week without weekday does not determine the date
-        with pytest.raises(ValueError):
-            JalaliDate.strptime("1403 21", "%Y %W")
+        # as in CPython, a week without a weekday is ignored
+        self.assertEqual(JalaliDate.strptime("1403 21", "%Y %W"), JalaliDate(1403, 1, 1))
 
     def test_strftime_colon_z(self):
         # dates have no UTC offset; %:z formats as an empty string like %z
