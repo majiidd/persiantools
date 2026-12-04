@@ -1352,6 +1352,13 @@ def test_operator_outcomes_match_stdlib(op, jalali, gregorian):
     for j_args, g_args in ((jalali, gregorian), (jalali[::-1], gregorian[::-1])):
         expected = _outcome(op, *g_args)
         actual = _outcome(op, *j_args)
+        mixes_date_and_datetime = any(isinstance(arg, datetime) for arg in g_args) and any(
+            isinstance(arg, date) and not isinstance(arg, datetime) for arg in g_args
+        )
+        if mixes_date_and_datetime and isinstance(expected, timedelta):
+            # CPython's C datetime, the reference here, raises TypeError for
+            # date/datetime subtraction; PyPy's pure-Python datetime returns a timedelta.
+            expected = TypeError
         if isinstance(expected, type):
             assert actual is expected
         elif isinstance(expected, (bool, timedelta)):
@@ -1399,6 +1406,10 @@ def test_time_fields_are_validated_like_datetime():
     value = JalaliDateTime(1400, 1, 1, True, fold=True)
     assert type(value.hour) is int and type(value.fold) is int
     assert value.hour == value.fold == 1
+    # date fields and ordinals too (on Python 3.9, operator.index() returns bool unchanged)
+    jdate = JalaliDate(1400, True, True)
+    assert type(jdate.month) is int and type(jdate.day) is int
+    assert type(JalaliDate.fromordinal(True).day) is int
 
 
 def test_fromordinal_validation():

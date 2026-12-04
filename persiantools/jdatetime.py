@@ -232,10 +232,20 @@ def _days_before_year(year: int) -> int:
     return days
 
 
+def _index(value: SupportsIndex) -> int:
+    """Return operator.index(value) as an exact int.
+
+    Python 3.10+ already does this; on 3.9 int subclasses such as bool pass
+    through unchanged, while datetime always stores plain ints.
+    """
+    value = operator.index(value)
+    return value if type(value) is int else int(value)
+
+
 def _timestamp_value(value: _Timestamp) -> Union[int, float]:
     """Use the numeric protocols accepted by CPython 3.15 on older runtimes too."""
     if hasattr(type(value), "__index__"):
-        return operator.index(cast(SupportsIndex, value))
+        return _index(cast(SupportsIndex, value))
     if isinstance(value, float):
         return value
     if hasattr(type(value), "__float__"):
@@ -418,9 +428,9 @@ class JalaliDate:
         Raises:
             ValueError: If the provided date fields are not valid.
         """
-        year = operator.index(year)
-        month = operator.index(month)
-        day = operator.index(day)
+        year = _index(year)
+        month = _index(month)
+        day = _index(day)
 
         if not MINYEAR <= year <= MAXYEAR:
             raise ValueError(f"year must be in {MINYEAR}..{MAXYEAR}, not {year}")
@@ -671,7 +681,7 @@ class JalaliDate:
 
     @classmethod
     def fromordinal(cls, n: int):
-        n = operator.index(n)
+        n = _index(n)
         if n < 1:
             raise ValueError("ordinal must be >= 1")
 
@@ -698,7 +708,7 @@ class JalaliDate:
             ValueError: If year, week, or day do not identify a valid date of that year.
             OverflowError: If any argument exceeds the signed C int range used by CPython.
         """
-        year, week, day = operator.index(year), operator.index(week), operator.index(day)
+        year, week, day = _index(year), _index(week), _index(day)
         if any(value < -(2**31) or value >= 2**31 for value in (year, week, day)):
             raise OverflowError("fromisocalendar argument is outside the signed 32-bit integer range")
         if not MINYEAR <= year <= MAXYEAR:
@@ -1388,11 +1398,11 @@ class JalaliDateTime(JalaliDate):
     @staticmethod
     def _check_time_fields(hour, minute, second, microsecond, fold=0):
         """Validate time fields like datetime.datetime and return them as plain ints."""
-        hour = operator.index(hour)
-        minute = operator.index(minute)
-        second = operator.index(second)
-        microsecond = operator.index(microsecond)
-        fold = operator.index(fold)
+        hour = _index(hour)
+        minute = _index(minute)
+        second = _index(second)
+        microsecond = _index(microsecond)
+        fold = _index(fold)
 
         if not 0 <= hour <= 23:
             raise ValueError(f"hour must be in 0..23, not {hour}")
