@@ -24,8 +24,7 @@ source of truth: [pyproject.toml](pyproject.toml), [Makefile](Makefile),
   dates/datetimes and Persian text utilities.
 - Runtime dependencies must stay at zero except for the current Windows-only
   `tzdata` dependency.
-- Supported runtimes are CPython 3.9 through 3.14 and PyPy. CI also runs an
-  experimental CPython 3.15 job on Linux.
+- Supported runtimes are CPython 3.9 through 3.15 and PyPy.
 - Code must remain Python 3.9-compatible. Pre-commit enforces this with
   `pyupgrade --py39-plus`.
 - The default branch is `master`; releases are published from bare version tags
@@ -59,6 +58,10 @@ make install
 ```
 
 This runs `uv sync --locked` and installs the pre-commit hooks.
+
+`pre-commit` is only installed on Python 3.11+ (its patched `filelock`
+dependency requires it), so use Python 3.11 or newer for `make install`,
+`make lint`, and `make check`. Tests still run on every supported version.
 
 Common commands:
 

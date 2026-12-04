@@ -1,5 +1,9 @@
 [build-system]
-requires = ["setuptools>=82.0.0"]
+requires = [
+    # setuptools 83+ needs Python 3.10+; Python 3.9 builds use the last 82.x release.
+    "setuptools>=84.2.1; python_version >= '3.10'",
+    "setuptools>=82.0.1; python_version < '3.10'",
+]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -51,6 +55,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python :: Implementation :: PyPy",
     "Topic :: Software Development",
@@ -76,10 +81,17 @@ Changelog = "https://github.com/majiidd/persiantools/blob/master/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
-    "pytest>=8.4.0,<9.0.0",
-    "pytest-cov>=7.0.0,<8.0.0",
-    "coverage>=7.10.0,<8.0.0",
-    "pre-commit>=4.3.0,<5.0.0",
+    # pytest 9.0.3+ (GHSA-6w46-j5rx-g56g) needs Python 3.10+; 3.9 stays on the last 8.x.
+    "pytest>=9.2.0,<10.0.0; python_version >= '3.10'",
+    "pytest>=8.4.2,<9.0.0; python_version < '3.10'",
+    "pytest-cov>=7.1.0,<8.0.0",
+    # coverage 7.17+ needs Python 3.11+ and 7.11+ needs 3.10+; older Pythons keep their last release.
+    "coverage>=7.18.0,<8.0.0; python_version >= '3.11'",
+    "coverage>=7.16.2,<8.0.0; python_version == '3.10'",
+    "coverage>=7.10.7,<8.0.0; python_version < '3.10'",
+    # pre-commit pulls in virtualenv/filelock; patched filelock (4.2.1+) needs Python 3.11+.
+    # Linting runs on 3.11+ only (CI lints on 3.14).
+    "pre-commit>=4.7.0,<5.0.0; python_version >= '3.11'",
 ]
 
 [tool.uv]
@@ -96,7 +108,7 @@ persiantools = ["py.typed"]
 
 [tool.black]
 line-length = 120
-target-version = ["py39", "py310", "py311", "py312", "py313", "py314"]
+target-version = ["py39", "py310", "py311", "py312", "py313", "py314", "py315"]
 include = '\.pyi?$'
 exclude = '''
 (
