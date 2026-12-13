@@ -751,8 +751,10 @@ class JalaliDate:
             return [year, month, day]
 
     def __hash__(self):
+        # A JalaliDate compares equal to the datetime.date of the same day,
+        # so it must hash like it too (equal objects need equal hashes).
         if self._hashcode == -1:
-            self._hashcode = hash(self.__getstate__())
+            self._hashcode = hash(self.to_gregorian())
 
         return self._hashcode
 
@@ -2380,15 +2382,10 @@ class JalaliDateTime(JalaliDate):
         return base + otoff - myoff
 
     def __hash__(self):
-        t = self.replace(fold=0) if self.fold else self
-        tzoff = t.utcoffset()
-
-        if tzoff is None:
-            return hash(t.__getstate__()[0])
-
-        days = t.toordinal()
-        seconds = t.hour * 3600 + t.minute * 60 + t.second
-        return hash(timedelta(days, seconds, t.microsecond) - tzoff)
+        # A JalaliDateTime compares equal to the datetime of the same instant,
+        # so it must hash like it too. datetime.__hash__ already ignores fold
+        # and normalizes aware values to UTC, as the comparison does.
+        return hash(self.to_gregorian())
 
     def __getstate__(self):
         yhi, ylo = divmod(self._year, 256)
