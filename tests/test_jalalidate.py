@@ -619,6 +619,15 @@ class TestJalaliDate(TestCase):
             {JalaliDate.today(): "today", JalaliDate(date(1988, 5, 4)): "majid1", JalaliDate(1367, 2, 14): "majid2"},
         )
 
+    def test_hash_matches_equal_gregorian_date(self):
+        j = JalaliDate(1403, 1, 1)
+        g = date(2024, 3, 20)
+
+        self.assertEqual(j, g)
+        self.assertEqual(hash(j), hash(g))
+        self.assertIn(g, {j})
+        self.assertEqual({j: "nowruz"}.get(g), "nowruz")
+
     def test_invalid_dates(self):
         with self.assertRaises(ValueError):
             JalaliDate(1403, 13, 1)

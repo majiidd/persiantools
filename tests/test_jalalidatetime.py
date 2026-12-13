@@ -280,6 +280,21 @@ class TestJalaliDateTime(TestCase):
         with pytest.raises(NotImplementedError):
             assert JalaliDateTime(1367, 2, 14, 4, 30, 0, 0) - []
 
+    def test_hash_matches_equal_gregorian_datetime(self):
+        naive = JalaliDateTime(1403, 1, 1, 10, 30, 5, 123)
+        self.assertEqual(naive, datetime(2024, 3, 20, 10, 30, 5, 123))
+        self.assertEqual(hash(naive), hash(datetime(2024, 3, 20, 10, 30, 5, 123)))
+
+        aware = JalaliDateTime(1403, 1, 1, 10, 30, tzinfo=timezone.utc)
+        self.assertEqual(aware, datetime(2024, 3, 20, 10, 30, tzinfo=timezone.utc))
+        self.assertEqual(hash(aware), hash(datetime(2024, 3, 20, 10, 30, tzinfo=timezone.utc)))
+
+        # the same instant in another time zone is equal, so it hashes the same
+        tehran = timezone(timedelta(hours=3, minutes=30))
+        self.assertEqual(aware, aware.astimezone(tehran))
+        self.assertEqual(hash(aware), hash(aware.astimezone(tehran)))
+        self.assertEqual(len({aware, aware.astimezone(tehran)}), 1)
+
     def test_hash(self):
         j1 = JalaliDateTime.today().replace(tzinfo=timezone.utc)
         j2 = JalaliDateTime(1369, 7, 1, 0, 0, 0, 0)
