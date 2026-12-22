@@ -1964,7 +1964,7 @@ class JalaliDateTime(JalaliDate):
         month_names_abbr = MONTH_NAMES_ABBR_EN[1:] if locale == "en" else MONTH_NAMES_ABBR_FA[1:]
         weekday_names = WEEKDAY_NAMES_EN if locale == "en" else WEEKDAY_NAMES_FA
         weekday_names_abbr = WEEKDAY_NAMES_ABBR_EN if locale == "en" else WEEKDAY_NAMES_ABBR_FA
-        periods = ["AM", "PM"] if locale == "en" else ["ق.ظ", "ب.ظ"]
+        periods = ["AM", "PM"] if locale == "en" else ["ق.ظ", "ب.ظ", "AM", "PM"]
 
         """
         these patterns are derived from python official documentation on strftime and strptime behavior:
@@ -2021,11 +2021,11 @@ class JalaliDateTime(JalaliDate):
                 )
                 directives["m"] = (month_names_abbr.index(name) if is_abbr else month_names.index(name)) + 1
 
-            if "p" in directives.keys():
-                if "I" in directives.keys():
-                    directives["H"] = directives.pop("I") + (0 if directives["p"].upper() == periods[0] else 12)
-                else:
-                    raise ValueError("using %p requires to use %I (12 hour format) as well")
+            if "p" in directives and "I" not in directives:
+                raise ValueError("using %p requires to use %I (12 hour format) as well")
+            if "I" in directives:
+                period = directives.get("p", "").upper()
+                directives["H"] = directives.pop("I") % 12 + (12 if period in ("PM", "ب.ظ") else 0)
 
             tz = None
             if "z" in directives.keys():
@@ -2120,10 +2120,11 @@ class JalaliDateTime(JalaliDate):
         if locale is None or locale not in _LOCALES:
             locale = self._locale
 
+        am, pm = ("ق.ظ", "ب.ظ") if locale == "fa" else ("AM", "PM")
         format_time = {
             "%H": "%02d" % self._hour,
-            "%I": "%02d" % (self._hour if self._hour <= 12 else self._hour - 12),
-            "%p": "AM" if self._hour < 12 else "PM",
+            "%I": "%02d" % (self._hour % 12 or 12),
+            "%p": am if self._hour < 12 else pm,
             "%M": "%02d" % self._minute,
             "%S": "%02d" % self._second,
             "%f": "%06d" % self._microsecond,

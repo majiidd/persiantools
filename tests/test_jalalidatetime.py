@@ -390,6 +390,28 @@ class TestJalaliDateTime(TestCase):
             jdt_utc_combined, JalaliDateTime.strptime(jdt_utc_combined.strftime("%c %f %z %Z"), "%c %f %z %Z")
         )
 
+    def test_twelve_hour_round_trip(self):
+        fmt = "%Y-%m-%d %I:%M %p"
+        for locale, cases in (
+            ("en", ((0, "12:15 AM"), (12, "12:15 PM"), (19, "07:15 PM"))),
+            ("fa", ((0, "۱۲:۱۵ ق.ظ"), (12, "۱۲:۱۵ ب.ظ"), (19, "۰۷:۱۵ ب.ظ"))),
+        ):
+            for hour, time_text in cases:
+                with self.subTest(locale=locale, hour=hour):
+                    value = JalaliDateTime(1403, 1, 1, hour, 15, locale=locale)
+                    formatted = value.strftime(fmt)
+                    self.assertTrue(formatted.endswith(time_text))
+                    self.assertEqual(JalaliDateTime.strptime(formatted, fmt, locale), value)
+
+    def test_strptime_twelve_hour_without_period(self):
+        fmt = "%Y-%m-%d %I:%M"
+        self.assertEqual(JalaliDateTime.strptime("1403-01-01 12:15", fmt).hour, 0)
+        self.assertEqual(JalaliDateTime.strptime("1403-01-01 07:15", fmt).hour, 7)
+
+    def test_strptime_accepts_previous_persian_period_format(self):
+        fmt = "%Y-%m-%d %I:%M %p"
+        self.assertEqual(JalaliDateTime.strptime("۱۴۰۳-۰۱-۰۱ ۰۷:۱۵ PM", fmt, "fa").hour, 19)
+
     def test_strptime_basic(self):
         date_string = "1400-01-01 12:30:45"
         fmt = "%Y-%m-%d %H:%M:%S"
