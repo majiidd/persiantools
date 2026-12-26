@@ -2013,6 +2013,10 @@ class JalaliDateTime(JalaliDate):
         if re.match(full_pattern, data_string, re.IGNORECASE):
             directives = re.search(data_string_regex, data_string, re.IGNORECASE).groupdict()
 
+            # %f is a fraction of a second. Scale it before int() loses its width.
+            if directives.get("f"):
+                directives = {**directives, "f": directives["f"].ljust(6, "0")}
+
             directives = {k: int(v) if v.isdigit() else v for k, v in directives.items() if v}
 
             if ("b" in directives.keys() or "B" in directives.keys()) and "m" not in directives.keys():

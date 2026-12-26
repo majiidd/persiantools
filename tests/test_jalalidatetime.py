@@ -401,6 +401,19 @@ class TestJalaliDateTime(TestCase):
         self.assertEqual(jdt.minute, 30)
         self.assertEqual(jdt.second, 45)
 
+    def test_strptime_fractional_seconds(self):
+        fmt = "%Y-%m-%d %H:%M:%S.%f"
+        for fraction in ("1", "007", "00123", "123456"):
+            with self.subTest(fraction=fraction):
+                text = f"1400-01-01 12:34:56.{fraction}"
+                expected = datetime.strptime(text, fmt)
+                self.assertEqual(JalaliDateTime.strptime(text, fmt).microsecond, expected.microsecond)
+
+    def test_strptime_fractional_seconds_with_timezone(self):
+        fmt = "%Y-%m-%d %H:%M:%S.%f %z"
+        parsed = JalaliDateTime.strptime("1400-01-01 12:34:56.045 +0330", fmt)
+        self.assertEqual(parsed.strftime(fmt), "1400-01-01 12:34:56.045000 +0330")
+
     def test_strptime_with_timezone(self):
         date_string = "1400-01-01 12:30:45 +0330"
         fmt = "%Y-%m-%d %H:%M:%S %z"
