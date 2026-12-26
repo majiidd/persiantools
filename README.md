@@ -115,6 +115,9 @@ JalaliDate(1367, 2, 14, Chaharshanbeh)
 
 >>> JalaliDateTime.strptime("1367/02/14 14:30", "%Y/%m/%d %H:%M")
 JalaliDateTime(1367, 2, 14, 14, 30)
+
+>>> JalaliDateTime.strptime("1367/02/14 14:30:00.045", "%Y/%m/%d %H:%M:%S.%f").microsecond
+45000
 ```
 
 A date created with `locale="fa"` renders itself with Persian digits and names everywhere:
