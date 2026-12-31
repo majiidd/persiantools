@@ -937,11 +937,9 @@ class JalaliDate:
             day_names_abbr = WEEKDAY_NAMES_ABBR_FA
             am = "ق.ظ"
 
-        if "%c" in fmt:
-            fmt = utils.replace(fmt, {"%c": "%A %d %B %Y"})
-
-        if "%x" in fmt:
-            fmt = utils.replace(fmt, {"%x": "%y/%m/%d"})
+        if "%c" in fmt or "%x" in fmt:
+            # Match %% as a pair so only the final directive pass unescapes it.
+            fmt = utils.replace(fmt, {"%%": "%%", "%c": "%A %d %B %Y", "%x": "%y/%m/%d"})
 
         # Single-pass substitution with lazily computed values: only the
         # directives actually present in the format string are evaluated,
@@ -2128,6 +2126,7 @@ class JalaliDateTime(JalaliDate):
             "%S": "%02d" % self._second,
             "%f": "%06d" % self._microsecond,
             "%X": "%02d:%02d:%02d" % (self._hour, self._minute, self._second),
+            "%%": "%%",  # Leave escaped directives for JalaliDate.strftime.
         }
 
         # The Gregorian conversion and the UTC offset are only needed for the
@@ -2165,7 +2164,7 @@ class JalaliDateTime(JalaliDate):
                     format_time["%Z"] = self._tzinfo.tzname(datetime)
 
         if "%c" in fmt:
-            fmt = utils.replace(fmt, {"%c": "%A %d %B %Y %X"})
+            fmt = utils.replace(fmt, {"%%": "%%", "%c": "%A %d %B %Y %X"})
 
         result = utils.replace(fmt, format_time)
 

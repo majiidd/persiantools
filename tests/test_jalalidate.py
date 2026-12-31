@@ -384,6 +384,11 @@ class TestJalaliDate(TestCase):
         with pytest.raises(ValueError, match=f"Year must be between {MINYEAR} and {MAXYEAR}"):
             JalaliDate.is_leap(invalid_year_above)
 
+    def test_strftime_escaped_directives(self):
+        jdate = JalaliDate(1395, 3, 1)
+        self.assertEqual(jdate.strftime("%%c %%x %%Y | %x"), "%c %x %Y | 95/03/01")
+        self.assertEqual(jdate.strftime("%%%x %%%%c", locale="fa"), "%۹۵/۰۳/۰۱ %%c")
+
     def test_format(self):
         j = JalaliDate(date(1988, 5, 4))
         self.assertEqual(j.isoformat(), "1367-02-14")
