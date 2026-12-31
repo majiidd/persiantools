@@ -729,6 +729,14 @@ class TestJalaliDateTime(TestCase):
         jdate = JalaliDateTime(1400, 1, 1, 15, 30, 45)
         self.assertEqual(jdate.strftime("%Y-%m-%d %H:%M:%S"), "1400-01-01 15:30:45")
 
+    def test_strftime_escaped_directives(self):
+        jdate = JalaliDateTime(1400, 1, 1, 15, 30, 45)
+        self.assertEqual(jdate.strftime("%%H %%X %%c %%x | %H:%M"), "%H %X %c %x | 15:30")
+        self.assertEqual(jdate.strftime("%%%H %%%%M", locale="fa"), "%۱۵ %%M")
+
+        aware = jdate.replace(tzinfo=timezone.utc)
+        self.assertEqual(aware.strftime("%%Z %%z %%:z | %Z %z %:z"), "%Z %z %:z | UTC +0000 +00:00")
+
     def test_strftime_locale_fa(self):
         jdate = JalaliDateTime(1400, 1, 1, 15, 30, 45, locale="fa")
         self.assertEqual(jdate.strftime("%Y-%m-%d %H:%M:%S", locale="fa"), "۱۴۰۰-۰۱-۰۱ ۱۵:۳۰:۴۵")
